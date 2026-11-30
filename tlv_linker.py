@@ -411,6 +411,9 @@ def build_index(markets: list[dict]):
     for m in markets:
         if not is_tlv(m):
             continue
+        raw = m.get("raw_data")
+        if isinstance(raw, dict) and raw.get("address_precision") == "street_only":
+            continue  # Maya project known only by street (no house number): never attach it to a numbered permit
         mp = market_pairs(m)
         ci = None if mp else market_c_info(m)
         infos.append({"m": m, "pairs": mp, "c": ci})

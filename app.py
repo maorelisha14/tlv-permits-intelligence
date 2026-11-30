@@ -12,8 +12,9 @@ import streamlit as st
 from dotenv import load_dotenv
 from supabase import create_client
 
+from nb_display import normalize_neighborhood_column
 from tlv_linker import address_key as tlv_address_key
-from utils import clean_street_address
+from utils import clean_street_address, developer_contact_links, grid_whatsapp_value
 
 # ---------------------------------------------------------
 # 0. Design tokens
@@ -399,6 +400,7 @@ EXPECTED_COLUMNS = {
     "decision_status": "ללא סטטוס",
     "plan_number": "",
     "source_url": None,
+    "developer_id": None,
 }
 
 
@@ -429,17 +431,54 @@ def load_permit_data(refresh_bucket: int = 0):
     df["meeting_date"] = parse_meeting_dates(df["meeting_date"])
     df["apartment_count"] = pd.to_numeric(df["apartment_count"], errors="coerce").fillna(0).astype(int)
     df["neighborhood"] = df["neighborhood"].fillna("לא צוין").replace("", "לא צוין").astype(str)
+    df["neighborhood"] = normalize_neighborhood_column(df["neighborhood"])  # display-only; DB rows untouched
     df["developer_name"] = df["developer_name"].fillna("לא צוין").replace("", "לא צוין").astype(str)
     df["decision_status"] = df["decision_status"].fillna("ללא סטטוס").replace("", "ללא סטטוס").astype(str)
     df["address"] = df["address"].fillna("").astype(str)
     df["plan_number"] = df["plan_number"].fillna("").astype(str)
     df["source_url"] = df["source_url"].where(df["source_url"].notna() & (df["source_url"] != ""), None)
-    return attach_market_data(df, supabase)
+    return attach_developer_contacts(attach_market_data(df, supabase), supabase)
 
 
+def fetch_developers(supabase) -> dict:
+    """{developer_id: {is_placeholder, email, phone_mobile, phone_landline}} - {} if the table is unavailable."""
+    out, offset = {}, 0
+    try:
+        while True:
+            batch = (supabase.table("developers").select("id,is_placeholder,email,phone_mobile,phone_landline")
+                     .order("id").range(offset, offset + PAGE_SIZE - 1).execute().data)
+            out.update({d["id"]: d for d in batch})
+            if len(batch) < PAGE_SIZE:
+                return out
+            offset += PAGE_SIZE
+    except Exception:
+        return {}
+
+
+def attach_developer_contacts(df: pd.DataFrame, supabase) -> pd.DataFrame:
+    """Adds wa_url / wa_kind / mail_url. Message text uses the linked market project's name + city when there is one,
+    else the permit address in Tel Aviv. Placeholder developers and unlinked rows get empty values."""
+    devs = fetch_developers(supabase)
+    names = df["market_project_name"] if "market_project_name" in df.columns else pd.Series([None] * len(df), index=df.index)
+    cities = df["market_city"] if "market_city" in df.columns else pd.Series([None] * len(df), index=df.index)
+    contacts = []
+    for did, name, city, addr in zip(df["developer_id"], names, cities, df["address"]):
+        label = name if isinstance(name, str) and name.strip() else clean_street_address(addr)
+        label = "" if label == NOT_SPECIFIED_LABEL else label
+        contacts.append(developer_contact_links(devs.get(did), label, city if isinstance(city, str) and city.strip() else "תל אביב-יפו", label))
+    df["wa_url"] = [c["whatsapp"] for c in contacts]
+    df["wa_kind"] = [c["wa_kind"] for c in contacts]
+    df["mail_url"] = [c["email"] for c in contacts]
+    df["gmail_url"] = [c["gmail"] for c in contacts]        # https Gmail compose link (reliable in browser)
+    df["email_addr"] = [c["email_addr"] for c in contacts]  # plain address, copyable
+    return df
+
+
+NOT_SPECIFIED_LABEL = "לא צוין"
 MARKET_TABLE = "market_target_projects"
-MARKET_COLS = "id,price_min,price_max,price_range_text,price_per_sqm,sold_units_count,total_units,source_url,source_urls"
+MARKET_COLS = "id,project_name,city,price_min,price_max,price_range_text,price_per_sqm,sold_units_count,total_units,source_url,source_urls"
 MARKET_STATUS_ACTIVE, MARKET_STATUS_NONE = "בשיווק פעיל", "טרם יצא לשיווק"
+MARKET_STATUS_MAYA = "ייזום וביצוע (מאיה)"  # linked only to a Maya-reported project (no Yad2/Madlan listing)
 
 
 def _fmt_price_range(m: dict) -> str:
@@ -453,7 +492,8 @@ def _fmt_price_range(m: dict) -> str:
 
 def attach_market_data(df: pd.DataFrame, supabase) -> pd.DataFrame:
     """Join the linked market_target_projects row (tel_aviv_permits.market_project_id) onto the permit rows."""
-    cols = ["market_status", "market_price", "market_ppsqm", "market_sales", "market_yad2", "market_madlan"]
+    cols = ["market_status", "market_price", "market_ppsqm", "market_sales", "market_yad2", "market_madlan", "market_source",
+            "market_project_name", "market_city"]
     for c in cols:
         df[c] = None
     df["market_status"] = MARKET_STATUS_NONE
@@ -470,6 +510,8 @@ def attach_market_data(df: pd.DataFrame, supabase) -> pd.DataFrame:
             continue
         urls = [u for u in [m.get("source_url"), *(m.get("source_urls") or [])] if isinstance(u, str) and u]
         df.at[idx, "market_status"] = MARKET_STATUS_ACTIVE
+        df.at[idx, "market_project_name"] = m.get("project_name")
+        df.at[idx, "market_city"] = m.get("city")
         df.at[idx, "market_price"] = _fmt_price_range(m) or None
         df.at[idx, "market_ppsqm"] = m.get("price_per_sqm")
         total, sold = m.get("total_units"), m.get("sold_units_count")
@@ -477,6 +519,13 @@ def attach_market_data(df: pd.DataFrame, supabase) -> pd.DataFrame:
             df.at[idx, "market_sales"] = f"{sold}/{total}"
         df.at[idx, "market_yad2"] = next((u for u in urls if "yad2" in u), None)
         df.at[idx, "market_madlan"] = next((u for u in urls if "madlan" in u), None)
+        # synthetic maya://project/<uuid> source_url is never a link: show a "דיווח מאיה" badge instead
+        has_maya = any(u.startswith("maya://") for u in urls)
+        has_web = df.at[idx, "market_yad2"] or df.at[idx, "market_madlan"]
+        df.at[idx, "market_source"] = ("דיווח מאיה" if has_maya and not has_web
+                                       else "Yad2 / Madlan + מאיה" if has_maya else None)
+        if has_maya and not has_web:
+            df.at[idx, "market_status"] = MARKET_STATUS_MAYA
     df["market_ppsqm"] = pd.to_numeric(df["market_ppsqm"], errors="coerce")
     return df
 
@@ -637,7 +686,7 @@ sb.markdown('<div class="sb-divider"></div>', unsafe_allow_html=True)
 
 # --- g. commercial status (linked Yad2 / Madlan project)
 sb.markdown('<div class="sb-section">🏷️ סטטוס שיווק</div>', unsafe_allow_html=True)
-market_filter = sb.radio("סטטוס שיווק", ["הכל", MARKET_STATUS_ACTIVE, MARKET_STATUS_NONE], horizontal=True,
+market_filter = sb.radio("סטטוס שיווק", ["הכל", MARKET_STATUS_ACTIVE, MARKET_STATUS_MAYA, MARKET_STATUS_NONE], horizontal=True,
                          label_visibility="collapsed")
 # ---------------------------------------------------------
 # 5. Filtering (logic unchanged)
@@ -915,15 +964,20 @@ def render_dashboard(df: pd.DataFrame) -> None:
             display_df = data[[
                 "meeting_date", "address", "neighborhood", "developer_name",
                 "apartment_count", "decision_status", "plan_number", "source_url",
-                "market_status", "market_price", "market_ppsqm", "market_sales", "market_yad2", "market_madlan",
+                "market_status", "market_price", "market_ppsqm", "market_sales", "market_yad2", "market_madlan", "market_source",
             ]].sort_values("meeting_date", ascending=False).copy()
             display_df.columns = ["תאריך החלטת ועדה", "כתובת", "שכונה", "יזם", "יח״ד", "החלטה", "מספר תוכנית", "קישור למסמך",
-                                  "סטטוס שיווק", "טווח מחירים", "₪/מ\"ר", "התקדמות מכירות", "Yad2", "Madlan"]
+                                  "סטטוס שיווק", "טווח מחירים", "₪/מ\"ר", "התקדמות מכירות", "Yad2", "Madlan", "מקור נתונים"]
             display_df["כתובת"] = display_df["כתובת"].map(clean_street_address)  # [רחוב] [מספר], also for legacy rows
+            # developer contact links (empty cell when the developer is a placeholder / unlinked / has no contact)
+            _c = data.loc[display_df.index]
+            display_df["וואטסאפ"] = [grid_whatsapp_value(u, k) for u, k in zip(_c["wa_url"], _c["wa_kind"])]
+            display_df["אימייל"] = _c["gmail_url"].map(lambda u: u or None)       # https Gmail compose (mailto: fails w/o a mail client)
+            display_df["כתובת אימייל"] = _c["email_addr"].map(lambda u: u or None)  # plain text, copyable
 
             # Market-enrichment columns are shown ONLY for the "בשיווק פעיל" view.
-            market_cols = ["Madlan", "Yad2", "התקדמות מכירות", "₪/מ\"ר", "טווח מחירים"]
-            show_market = market_filter == MARKET_STATUS_ACTIVE
+            market_cols = ["מקור נתונים", "Madlan", "Yad2", "התקדמות מכירות", "₪/מ\"ר", "טווח מחירים"]
+            show_market = market_filter in (MARKET_STATUS_ACTIVE, MARKET_STATUS_MAYA)
             if not show_market:
                 display_df = display_df.drop(columns=market_cols)
             else:
@@ -932,7 +986,7 @@ def render_dashboard(df: pd.DataFrame) -> None:
                     lambda v: f"{int(round(v)):,}" if pd.notna(v) and str(v).strip() not in ("", "None", "nan") else None)
 
             # No raw "None"/NaN in text cells -> em-dash (link columns stay empty: "—" is not a valid URL)
-            link_cols = {"קישור למסמך", "Yad2", "Madlan"}
+            link_cols = {"קישור למסמך", "Yad2", "Madlan", "וואטסאפ", "אימייל", "כתובת אימייל"}
             for _c in display_df.columns:
                 if _c in link_cols or _c in ("תאריך החלטת ועדה", "יח״ד"):
                     continue
@@ -954,6 +1008,11 @@ def render_dashboard(df: pd.DataFrame) -> None:
                     "₪/מ\"ר": st.column_config.TextColumn("₪/מ\"ר", width=col_width(80, "small"), **ALIGN_RIGHT),
                     "התקדמות מכירות": st.column_config.TextColumn("התקדמות מכירות", width=col_width(100, "small"), **ALIGN_RIGHT),
                     "Yad2": st.column_config.LinkColumn("Yad2", display_text="Yad2 🔗", width=col_width(75, "small"), **ALIGN_RIGHT),
+                    "מקור נתונים": st.column_config.TextColumn("מקור נתונים", width=col_width(120, "small"), **ALIGN_RIGHT),
+                    # wa.me rows carry "#<label>" in the URL, tel: rows show their digits; empty cell = no contact
+                    "וואטסאפ": st.column_config.LinkColumn("וואטסאפ", display_text=r"(?:#|tel:)(.+)$", width=col_width(115, "small"), **ALIGN_RIGHT),
+                    "אימייל": st.column_config.LinkColumn("אימייל", display_text="✉️ Gmail", width=col_width(90, "small"), **ALIGN_RIGHT),
+                    "כתובת אימייל": st.column_config.TextColumn("כתובת אימייל", width=col_width(190, "medium"), **ALIGN_RIGHT),
                     "Madlan": st.column_config.LinkColumn("Madlan", display_text="Madlan 🔗", width=col_width(85, "small"), **ALIGN_RIGHT),
             }
             grid_kwargs = {"row_height": 34} if compact and _ST_VERSION >= (1, 50) else {}

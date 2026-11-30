@@ -83,3 +83,116 @@ def find_decision_dates(text: str) -> list[date]:
 def has_decision_marker(text: str) -> bool:
     """Cheap pre-check: does the text mention a decision section at all ('ההחלטה')?"""
     return "ההחלטה" in (text or "")
+
+
+# ───────────────────────── developer contact links (WhatsApp / email / tel) ─────────────────────────
+from urllib.parse import quote as _quote
+
+_MOBILE = re.compile(r"05[0-8]\d{7}")                      # Israeli mobile 050-058 (059 is not Israeli)
+_LANDLINE = re.compile(r"0(?:[23489]\d{7}|7\d{8})")        # area codes 02/03/04/08/09 and 07x VoIP
+_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+")
+
+
+def _clean(value) -> str:
+    """str for real values; '' for None / NaN / pd.NA / 'nan'."""
+    if value is None:
+        return ""
+    try:
+        if value != value:  # NaN
+            return ""
+    except Exception:
+        return ""  # pd.NA raises on bool()
+    s = str(value).strip()
+    return "" if s.lower() in ("none", "nan", "<na>", "null") else s
+
+
+_STRIPPED_MOBILE = re.compile(r"5[0-8]\d{7}")                  # 9 digits: Excel dropped the leading 0 of 05X-XXXXXXX
+_STRIPPED_LANDLINE = re.compile(r"(?:[23489]\d{7}|7[2-9]\d{7})")  # 8 digits (0X-XXXXXXX) or 9 digits (07X-XXXXXXX)
+
+
+def _digits_il(raw) -> str:
+    """Digits of an Israeli number in national format. Restores a leading 0 that spreadsheets strip
+    ('543187442' -> '0543187442', '36381102' -> '036381102', '732555445' -> '0732555445'); +972 -> 0."""
+    d = re.sub(r"\D", "", _clean(raw))
+    if d.startswith("972"):
+        return "0" + d[3:]
+    if _STRIPPED_MOBILE.fullmatch(d) or _STRIPPED_LANDLINE.fullmatch(d):
+        return "0" + d
+    return d
+
+
+def israeli_mobile(raw) -> str:
+    """'050-123 4567' / '+972501234567' -> '0501234567'; '' when it is not a valid 050-058 mobile."""
+    d = _digits_il(raw)
+    return d if _MOBILE.fullmatch(d) else ""
+
+
+def israeli_landline(raw) -> str:
+    d = _digits_il(raw)
+    return d if _LANDLINE.fullmatch(d) else ""
+
+
+def whatsapp_url(mobile, project_name="", city="") -> str:
+    """https://wa.me/972<mobile without 0>?text=<Hebrew inquiry>; '' when `mobile` is not a valid 05X mobile."""
+    m = israeli_mobile(mobile)
+    if not m:
+        return ""
+    name, city = _clean(project_name), _clean(city)
+    if name and city:
+        about = f"בפרויקט {name} ב{city}"
+    elif name:
+        about = f"בפרויקט {name}"
+    else:
+        about = "בפרויקט שלכם"
+    text = f"שלום, אני מתעניין {about}. אשמח לקבל פרטים נוספים."
+    return f"https://wa.me/972{m[1:]}?text={_quote(text, safe='')}"
+
+
+def mailto_url(email, project_name="", address="") -> str:
+    """mailto:<email>?subject=פנייה בנוגע לפרויקט <name>; '' when the email is missing/invalid."""
+    e = _clean(email).lower()
+    if not _EMAIL.fullmatch(e):
+        return ""
+    name = _clean(project_name) or _clean(address)
+    subject = f"פנייה בנוגע לפרויקט {name}".strip()
+    return f"mailto:{e}?subject={_quote(subject, safe='')}"
+
+
+def gmail_compose_url(email, project_name="", address="") -> str:
+    """https://mail.google.com/mail/?view=cm&fs=1&to=<email>&su=<Hebrew subject>; '' when the email is missing/invalid.
+    A plain https link, so it opens reliably in a new browser tab (unlike mailto: which needs a desktop mail client)."""
+    e = _clean(email).lower()
+    if not _EMAIL.fullmatch(e):
+        return ""
+    name = _clean(project_name) or _clean(address)
+    subject = f"פנייה בנוגע לפרויקט {name}".strip()
+    return f"https://mail.google.com/mail/?view=cm&fs=1&to={_quote(e, safe='@')}&su={_quote(subject, safe='')}"
+
+
+def developer_contact_links(dev, project_name="", city="", address="") -> dict:
+    """Everything the UIs need for one project row. `dev` is a developers-row dict (or None / NaN when unlinked).
+
+    Returns {'whatsapp': url|'', 'wa_kind': 'wa'|'tel'|'', 'tel': 'tel:..'|'', 'email': 'mailto:..'|'',
+             'mobile': digits|'', 'landline': digits|'', 'email_addr': str}.
+    Placeholder developers (e.g. 'יזמות פרטית') and unlinked rows always yield all-empty values."""
+    empty = {"whatsapp": "", "wa_kind": "", "tel": "", "email": "", "gmail": "", "mobile": "", "landline": "", "email_addr": ""}
+    if not isinstance(dev, dict) or dev.get("is_placeholder"):
+        return empty
+    mobile, landline = israeli_mobile(dev.get("phone_mobile")), israeli_landline(dev.get("phone_landline"))
+    mail = mailto_url(dev.get("email"), project_name, address)
+    wa = whatsapp_url(mobile, project_name, city)
+    tel = f"tel:{landline}" if landline else ""
+    return {
+        "whatsapp": wa or tel,                       # WhatsApp column: wa.me for mobiles, tel: fallback for landlines
+        "wa_kind": "wa" if wa else ("tel" if tel else ""),
+        "tel": tel, "email": mail, "gmail": gmail_compose_url(dev.get("email"), project_name, address), "mobile": mobile, "landline": landline,
+        "email_addr": _clean(dev.get("email")).lower() if mail else "",
+    }
+
+
+def grid_whatsapp_value(url: str, kind: str):
+    """Value for a Streamlit LinkColumn (display_text=r"(?:#|tel:)(.+)$"): the label rides in the URL fragment for wa.me
+    links (ignored by WhatsApp); tel: links display their digits. None -> empty cell."""
+    if kind == "wa" and url:
+        return url + "#" + _quote("💬 וואטסאפ", safe="")
+    return url if kind == "tel" and url else None

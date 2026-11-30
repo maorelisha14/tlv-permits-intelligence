@@ -13,6 +13,9 @@ import streamlit as st
 from dotenv import load_dotenv
 from supabase import create_client
 
+from nb_display import normalize_neighborhood_column
+from utils import developer_contact_links, grid_whatsapp_value
+
 # ---------------------------------------------------------
 # 0. Design tokens (Emerald / Deep Teal)
 # ---------------------------------------------------------
@@ -212,6 +215,16 @@ header[data-testid="stHeader"] { background: transparent !important; }
   padding: 2px 10px; font-size: 0.8rem; font-weight: 700; text-decoration: none;
 }
 .stApp a.src-link:hover { background: #0F766E; border-color: #0F766E; color: #FFFFFF !important; }
+.stApp a.act-btn, .stApp a.act-btn:visited, .stApp span.act-btn {
+  display: inline-block; border-radius: 8px; padding: 3px 11px; font-size: 0.8rem; font-weight: 700; text-decoration: none;
+}
+.stApp a.act-btn.wa, .stApp a.act-btn.wa:visited { background: #16A34A; border: 1px solid #16A34A; color: #FFFFFF !important; }
+.stApp a.act-btn.wa:hover { background: #15803D; border-color: #15803D; }
+.stApp a.act-btn.tel, .stApp a.act-btn.tel:visited { background: #FFFFFF; border: 1px solid #0D9488; color: #0D9488 !important; }
+.stApp a.act-btn.mail, .stApp a.act-btn.mail:visited { background: #FFFFFF; border: 1px solid #2563EB; color: #2563EB !important; }
+.stApp a.act-btn.tel:hover, .stApp a.act-btn.mail:hover { background: #F1F5F9; }
+.stApp a.mail-addr, .stApp a.mail-addr:visited { display: inline-block; margin: 0 6px; font-size: 0.8rem; color: #2563EB !important; user-select: all; }
+.stApp span.act-btn.off { background: #F1F5F9; border: 1px dashed #CBD5E1; color: #94A3B8 !important; font-weight: 600; }
 .stApp .detail-box { background: #FFFFFF; border: 1px solid var(--border); border-radius: 16px; padding: 18px 22px; direction: rtl; text-align: right; }
 .stApp .detail-box .d-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px 24px; margin-top: 12px; }
 .stApp .detail-box .d-label { color: #64748B !important; font-size: 0.78rem; font-weight: 600; }
@@ -299,7 +312,7 @@ def init_supabase():
 EXPECTED_COLUMNS = {
     "id": None, "project_name": "", "developer_name": "", "city": "", "address": "",
     "total_units": None, "is_target_unit_count": False, "price_min": None, "price_max": None, "source_urls": None,
-    "price_per_sqm": None, "sold_units_count": None,
+    "price_per_sqm": None, "sold_units_count": None, "neighborhood": None, "developer_id": None,
 }
 _URL_RE = re.compile(r"https?://[^\s\"'<>,\]\[{}]+", re.I)
 
@@ -348,6 +361,21 @@ def parse_source_urls(raw) -> dict:
     except Exception:
         pass
     return {"madlan": out.get("madlan"), "yad2": out.get("yad2")}
+
+
+def fetch_developers(supabase) -> dict:
+    """{developer_id: {is_placeholder, email, phone_mobile, phone_landline}} - {} if the table is unavailable."""
+    out, offset = {}, 0
+    try:
+        while True:
+            batch = (supabase.table("developers").select("id,is_placeholder,email,phone_mobile,phone_landline")
+                     .order("id").range(offset, offset + PAGE_SIZE - 1).execute().data)
+            out.update({d["id"]: d for d in batch})
+            if len(batch) < PAGE_SIZE:
+                return out
+            offset += PAGE_SIZE
+    except Exception:
+        return {}
 
 
 @st.cache_data(ttl=300)
@@ -405,8 +433,12 @@ def load_market_data(refresh_bucket: int = 0) -> pd.DataFrame:
         for su, u in zip(df["source_urls"], df["source_url"])
     ]
 
-    for col in ("project_name", "developer_name", "city", "address"):
+    for col in ("project_name", "developer_name", "city", "address", "neighborhood"):
         df[col] = df[col].fillna("").astype(str).str.strip()
+    df.loc[df["neighborhood"].str.lower().isin(["none", "nan", "null"]), "neighborhood"] = ""
+    # display-only: Old North sub-areas -> one label, only for Tel Aviv rows (other cities keep their names)
+    _tlv = df["city"].str.startswith("תל אביב")
+    df.loc[_tlv, "neighborhood"] = normalize_neighborhood_column(df.loc[_tlv, "neighborhood"])
     df["total_units"] = pd.to_numeric(df["total_units"], errors="coerce").astype("Int64")
     df["price_min"] = pd.to_numeric(df["price_min"], errors="coerce").astype("Int64")
     df["price_max"] = pd.to_numeric(df["price_max"], errors="coerce").astype("Int64")
@@ -418,8 +450,37 @@ def load_market_data(refresh_bucket: int = 0) -> pd.DataFrame:
     df["madlan_url"] = links.map(lambda d: d["madlan"])
     df["yad2_url"] = links.map(lambda d: d["yad2"])
     df["is_merged"] = df["madlan_url"].notna() & df["yad2_url"].notna()
+
+    def _has_maya(raw, src) -> bool:
+        if isinstance(src, str) and src.startswith("maya://"):
+            return True
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except (ValueError, TypeError):
+                return False
+        return isinstance(raw, dict) and bool(raw.get("maya"))
+
+    maya_flag = [_has_maya(r, s) for r, s in zip(df["raw_data"], df["source_url"])]
+    web_flag = (df["madlan_url"].notna() | df["yad2_url"].notna()).tolist()
+    df["source_label"] = [
+        ("Yad2 / Madlan + מאיה" if w else "דיווח מאיה") if m else "Yad2 / Madlan"
+        for m, w in zip(maya_flag, web_flag)
+    ]
     df["is_target"] = df["total_units"].between(15, 30).fillna(False).astype(bool)
     df["has_price"] = df["price_min"].notna() | df["price_max"].notna()
+
+    # developer contacts (developers table via developer_id); placeholders / unlinked rows -> all empty
+    devs = fetch_developers(supabase)
+    contacts = [developer_contact_links(devs.get(did), pn, c, a)
+                for did, pn, c, a in zip(df["developer_id"], df["project_name"], df["city"], df["address"])]
+    df["wa_url"] = [c["whatsapp"] for c in contacts]      # wa.me for mobiles, tel: fallback for landlines
+    df["wa_kind"] = [c["wa_kind"] for c in contacts]      # 'wa' | 'tel' | ''
+    df["mail_url"] = [c["email"] for c in contacts]
+    df["dev_mobile"] = [c["mobile"] for c in contacts]
+    df["dev_landline"] = [c["landline"] for c in contacts]
+    df["dev_email"] = [c["email_addr"] for c in contacts]
+    df["gmail_url"] = [c["gmail"] for c in contacts]      # https Gmail compose link (reliable in browser)
     return df.drop(columns=["source_urls"])
 
 
@@ -478,6 +539,19 @@ selected_cities = sb.multiselect(
 )
 sb.markdown('<div class="sb-divider"></div>', unsafe_allow_html=True)
 
+sb.markdown('<div class="sb-section">🏘️ שכונה</div>', unsafe_allow_html=True)
+# options are scoped to the selected cities (all neighborhoods when no city is selected)
+_nb_pool = df_raw[df_raw["city"].isin(selected_cities)] if selected_cities else df_raw
+nb_names, nb_labels = counted_options(_nb_pool["neighborhood"]) if not df_raw.empty else ([], {})
+# a neighborhood picked earlier may no longer belong to the (changed) city selection -> drop it before the widget renders
+if "flt_neighborhood" in st.session_state:
+    st.session_state["flt_neighborhood"] = [n for n in st.session_state["flt_neighborhood"] if n in nb_names]
+selected_neighborhoods = sb.multiselect(
+    "שכונה", options=nb_names, format_func=lambda n: nb_labels.get(n, n), key="flt_neighborhood",  # no default=: state is pruned above
+    placeholder="כל השכונות בעיר הנבחרת" if selected_cities else "כל השכונות", label_visibility="collapsed",
+)
+sb.markdown('<div class="sb-divider"></div>', unsafe_allow_html=True)
+
 sb.markdown('<div class="sb-section">🏗️ יזם / חברה</div>', unsafe_allow_html=True)
 dev_names, dev_labels = counted_options(df_raw["developer_name"]) if not df_raw.empty else ([], {})
 selected_devs = sb.multiselect(
@@ -503,7 +577,7 @@ source_filter = sb.radio("מקור", [SOURCE_ALL, SOURCE_MERGED, SOURCE_MADLAN, 
 df = df_raw.copy()
 
 if search_query and search_query.strip() and not df.empty:
-    _haystack = (df["project_name"] + " " + df["developer_name"] + " " + df["city"] + " " + df["address"]).str.lower()
+    _haystack = (df["project_name"] + " " + df["developer_name"] + " " + df["city"] + " " + df["neighborhood"] + " " + df["address"]).str.lower()
     for term in search_query.lower().split():
         df = df[_haystack.loc[df.index].str.contains(term, na=False, regex=False)]
 
@@ -516,6 +590,8 @@ elif size_filter == SIZE_BIG:
 
 if selected_cities:
     df = df[df["city"].isin(selected_cities)]
+if selected_neighborhoods:
+    df = df[df["neighborhood"].isin(selected_neighborhoods)]
 if selected_devs:
     df = df[df["developer_name"].isin(selected_devs)]
 
@@ -613,7 +689,28 @@ def links_html(row) -> str:
             parts.append(f'<a class="src-link" href="{href}" target="_blank" rel="noopener noreferrer">{label}</a>')
     if row["is_merged"]:
         parts.append('<span class="badge merged">מאוחד</span>')
+    if "מאיה" in row["source_label"]:
+        parts.append(f'<span class="badge merged">{html.escape(row["source_label"])}</span>')
     return "".join(parts)
+
+
+def contact_html(row) -> str:
+    """WhatsApp / email action buttons. Placeholder developers, unlinked rows and empty contacts render muted '—'."""
+    wa_url, kind = row["wa_url"], row["wa_kind"]
+    if kind == "wa" and wa_url.startswith("https://wa.me/"):
+        wa = f'<a class="act-btn wa" href="{html.escape(wa_url, quote=True)}" target="_blank" rel="noopener noreferrer">💬 וואטסאפ</a>'
+    elif kind == "tel" and wa_url.startswith("tel:"):
+        wa = f'<a class="act-btn tel" href="{html.escape(wa_url, quote=True)}">📞 {html.escape(row["dev_landline"])}</a>'
+    else:
+        wa = '<span class="act-btn off" title="אין מספר נייד">💬 —</span>'
+    mail_url, gmail_url, addr = row["mail_url"], row["gmail_url"], row["dev_email"]
+    if mail_url.startswith("mailto:") and gmail_url.startswith("https://mail.google.com/"):
+        # Gmail web compose opens in a new tab; the address stays visible/copyable with a plain mailto: fallback (no target)
+        mail = (f'<a class="act-btn mail" href="{html.escape(gmail_url, quote=True)}" target="_blank" rel="noopener noreferrer">✉️ Gmail</a>'
+                f'<a class="mail-addr" dir="ltr" href="{html.escape(mail_url, quote=True)}">{html.escape(addr)}</a>')
+    else:
+        mail = '<span class="act-btn off" title="אין אימייל">✉️ —</span>'
+    return wa + mail
 
 
 def card_html(row) -> str:
@@ -628,6 +725,7 @@ def card_html(row) -> str:
         f'<div class="p-row"><span class="p-units">🏠 {html.escape(fmt_units(row["total_units"]))}</span>{badge}</div>'
         f'<div class="{price_cls}">{html.escape(fmt_price(row["price_min"], row["price_max"]))}</div>'
         f'<div class="p-row">{links_html(row) or "<span class=\'p-loc\'>אין קישור למקור</span>"}</div>'
+        f'<div class="p-row">{contact_html(row)}</div>'
         "</div>"
     )
 
@@ -643,13 +741,16 @@ def detail_html(row) -> str:
         '<div class="d-grid">'
         + cell("יזם", html.escape(dev_name(row["developer_name"])))
         + cell("עיר", html.escape(row["city"] or "—"))
+        + cell("שכונה", html.escape(row["neighborhood"] or "—"))
         + cell("כתובת", html.escape(row["address"] or "—"))
         + cell("מספר יחידות דיור", html.escape(fmt_units(row["total_units"])) + badge)
         + cell("טווח מחירים", html.escape(fmt_price(row["price_min"], row["price_max"])))
         + cell('מחיר למ"ר', html.escape(fmt_ppsqm(row["price_per_sqm"])))
         + cell("קצב מכירות / נמכרו", html.escape(fmt_sales(row["sold_units_count"], row["total_units"])))
         + cell("מזהה", html.escape(str(row["id"])))
+        + cell("מקור נתונים", html.escape(row["source_label"]))
         + cell("מקורות", links_html(row) or "אין קישור למקור")
+        + cell("יצירת קשר עם היזם", contact_html(row))
         + "</div></div>"
     )
 
@@ -659,6 +760,7 @@ def build_export(data: pd.DataFrame) -> pd.DataFrame:
         "שם פרויקט": data["project_name"],
         "יזם": data["developer_name"].map(dev_name),
         "עיר": data["city"],
+        "שכונה": data["neighborhood"],
         "כתובת": data["address"],
         "יח״ד": data["total_units"],
         "יעד בוטיק": data["is_target"].map({True: "כן", False: "לא"}),
@@ -669,6 +771,11 @@ def build_export(data: pd.DataFrame) -> pd.DataFrame:
         "מדלן": data["madlan_url"],
         "יד 2": data["yad2_url"],
         "מאוחד": data["is_merged"].map({True: "כן", False: "לא"}),
+        "מקור נתונים": data["source_label"],
+        "וואטסאפ": data["wa_url"].where(data["wa_kind"] == "wa", ""),   # wa.me link with pre-filled Hebrew message
+        "טלפון נייד": data["dev_mobile"],
+        "טלפון קווי": data["dev_landline"],
+        "אימייל": data["dev_email"],
     })
     return out
 
@@ -746,14 +853,25 @@ def render_analytics(data: pd.DataFrame) -> None:
             title_slot = st.empty()
             metric = st.radio("מדד", [DEV_METRIC_COUNT, DEV_METRIC_UNITS], horizontal=True,
                               key="city_chart_metric", label_visibility="collapsed")
+            # exactly one city selected -> rank its neighborhoods; otherwise rank cities
+            by_nb = len(selected_cities) == 1
+            if by_nb:
+                title = "מספר פרויקטים לפי שכונה" if metric == DEV_METRIC_COUNT else "יחידות דיור לפי שכונה"
+                sub = f"10 השכונות המובילות ב{html.escape(selected_cities[0])} בסינון הנוכחי"
+            else:
+                title = "מספר פרויקטים לפי עיר" if metric == DEV_METRIC_COUNT else "יחידות דיור לפי עיר"
+                sub = "10 הערים המובילות בסינון הנוכחי"
             title_slot.markdown(
-                '<div class="card-title">' + ("מספר פרויקטים לפי עיר" if metric == DEV_METRIC_COUNT else "יחידות דיור לפי עיר")
-                + '</div><div class="card-sub">10 הערים המובילות בסינון הנוכחי</div>', unsafe_allow_html=True)
-            fig = ranking_chart(data, "city", metric)
+                f'<div class="card-title">{title}</div><div class="card-sub">{sub}</div>', unsafe_allow_html=True)
+            fig = ranking_chart(data, "neighborhood" if by_nb else "city", metric)
             if fig is None:
-                st.info("אין נתוני ערים להצגה עבור הסינון הנוכחי.")
+                st.info("אין נתוני שכונות להצגה עבור הסינון הנוכחי." if by_nb else "אין נתוני ערים להצגה עבור הסינון הנוכחי.")
             else:
                 st.plotly_chart(fig, config={"displayModeBar": False}, **STRETCH)
+            if by_nb:
+                n_missing = int((data["neighborhood"] == "").sum())
+                if n_missing:
+                    st.caption(f"{n_missing:,} פרויקטים בסינון ללא שכונה מזוהה אינם מוצגים בגרף.")
     with col_dev:
         with st.container(border=True):
             st.markdown('<div class="card-title">10 היזמים המובילים</div>'
@@ -835,6 +953,7 @@ def render_dashboard(data: pd.DataFrame) -> None:
                 "שם פרויקט": data["project_name"],
                 "יזם": data["developer_name"].map(dev_name),
                 "עיר": data["city"],
+                "שכונה": data["neighborhood"],
                 "כתובת": data["address"],
                 "יח״ד": data["total_units"].map(lambda v: "לא צוין" if pd.isna(v) else (f"{int(v)} · יעד בוטיק" if 15 <= int(v) <= 30 else str(int(v)))),
                 "מחיר": [fmt_price(a, b) for a, b in zip(data["price_min"], data["price_max"])],
@@ -842,7 +961,11 @@ def render_dashboard(data: pd.DataFrame) -> None:
                 "קצב מכירות / נמכרו": [fmt_sales(s, t) for s, t in zip(data["sold_units_count"], data["total_units"])],
                 "מדלן": data["madlan_url"],
                 "יד 2": data["yad2_url"],
+                "וואטסאפ": [grid_whatsapp_value(u, k) for u, k in zip(data["wa_url"], data["wa_kind"])],
+                "אימייל": data["gmail_url"].map(lambda u: u or None),      # https Gmail compose (mailto: fails w/o a mail client)
+                "כתובת אימייל": data["dev_email"].map(lambda u: u or None),  # plain text, copyable
                 "מאוחד": data["is_merged"].map({True: "מאוחד", False: ""}),
+                "מקור נתונים": data["source_label"],
             })
             st.dataframe(
                 table,
@@ -850,6 +973,7 @@ def render_dashboard(data: pd.DataFrame) -> None:
                     "שם פרויקט": st.column_config.TextColumn("שם פרויקט", width=col_width(210, "large"), **ALIGN_RIGHT),
                     "יזם": st.column_config.TextColumn("יזם", width=col_width(170, "medium"), **ALIGN_RIGHT),
                     "עיר": st.column_config.TextColumn("עיר", width=col_width(110, "small"), **ALIGN_RIGHT),
+                    "שכונה": st.column_config.TextColumn("שכונה", width=col_width(130, "small"), **ALIGN_RIGHT),
                     "כתובת": st.column_config.TextColumn("כתובת", width=col_width(190, "medium"), **ALIGN_RIGHT),
                     "יח״ד": st.column_config.TextColumn("יח״ד", width=col_width(120, "small"), **ALIGN_RIGHT),
                     "מחיר": st.column_config.TextColumn("מחיר", width=col_width(170, "medium"), **ALIGN_RIGHT),
@@ -857,7 +981,12 @@ def render_dashboard(data: pd.DataFrame) -> None:
                     "קצב מכירות / נמכרו": st.column_config.TextColumn("קצב מכירות / נמכרו", width=col_width(160, "medium"), **ALIGN_RIGHT),
                     "מדלן": st.column_config.LinkColumn("מדלן", display_text="מדלן 🔗", width=col_width(80, "small"), **ALIGN_RIGHT),
                     "יד 2": st.column_config.LinkColumn("יד 2", display_text="יד 2 🔗", width=col_width(80, "small"), **ALIGN_RIGHT),
+                    # link labels: wa.me rows carry "#<label>" in the URL, tel: rows show their digits; empty cell = no contact
+                    "וואטסאפ": st.column_config.LinkColumn("וואטסאפ", display_text=r"(?:#|tel:)(.+)$", width=col_width(115, "small"), **ALIGN_RIGHT),
+                    "אימייל": st.column_config.LinkColumn("אימייל", display_text="✉️ Gmail", width=col_width(90, "small"), **ALIGN_RIGHT),
+                    "כתובת אימייל": st.column_config.TextColumn("כתובת אימייל", width=col_width(190, "medium"), **ALIGN_RIGHT),
                     "מאוחד": st.column_config.TextColumn("מאוחד", width=col_width(80, "small"), **ALIGN_RIGHT),
+                    "מקור נתונים": st.column_config.TextColumn("מקור נתונים", width=col_width(150, "medium"), **ALIGN_RIGHT),
                 },
                 hide_index=True,
                 height=int(max(140, min(620, 40 + len(table) * 35))),

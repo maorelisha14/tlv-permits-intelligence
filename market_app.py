@@ -14,7 +14,8 @@ from dotenv import load_dotenv
 from supabase import create_client
 
 from nb_display import normalize_neighborhood_column
-from utils import dev_contact_index, developer_contact_links, grid_whatsapp_value, resolve_dev_contact
+from utils import (dev_contact_index, dev_name_index, developer_contact_links, grid_whatsapp_value, resolve_dev_contact,
+                   resolve_dev_display_name)
 
 # ---------------------------------------------------------
 # 0. Design tokens (Emerald / Deep Teal)
@@ -378,6 +379,21 @@ def fetch_developers(supabase) -> dict:
         return {}
 
 
+def fetch_developer_aliases(supabase) -> dict:
+    """{raw developer_name: developer_id} - {} if the table is unavailable."""
+    out, offset = {}, 0
+    try:
+        while True:
+            batch = (supabase.table("developer_aliases").select("alias,developer_id")
+                     .order("alias").range(offset, offset + PAGE_SIZE - 1).execute().data)
+            out.update({a["alias"]: a["developer_id"] for a in batch})
+            if len(batch) < PAGE_SIZE:
+                return out
+            offset += PAGE_SIZE
+    except Exception:
+        return {}
+
+
 @st.cache_data(ttl=300)
 def load_market_data(refresh_bucket: int = 0) -> pd.DataFrame:
     """`refresh_bucket` only exists to bust the cache at the user-selected auto-refresh rate."""
@@ -472,6 +488,10 @@ def load_market_data(refresh_bucket: int = 0) -> pd.DataFrame:
 
     # developer contacts (developers table via developer_id); placeholders / unlinked rows -> all empty
     devs = fetch_developers(supabase)
+    # unified developer display name (developers.canonical_name); the raw legal / SPV string from the project row is kept for the detail view
+    name_index = dev_name_index(devs, fetch_developer_aliases(supabase))
+    df["developer_raw"] = df["developer_name"]
+    df["developer_name"] = [resolve_dev_display_name(r, did, devs, name_index) for r, did in zip(df["developer_raw"], df["developer_id"])]
     contact_index = dev_contact_index(devs)  # joint-venture strings fall back to their first component that has a contact
     contacts = [developer_contact_links(resolve_dev_contact(devs.get(did), contact_index), pn, c, a)
                 for did, pn, c, a in zip(df["developer_id"], df["project_name"], df["city"], df["address"])]
@@ -578,7 +598,7 @@ source_filter = sb.radio("מקור", [SOURCE_ALL, SOURCE_MERGED, SOURCE_MADLAN, 
 df = df_raw.copy()
 
 if search_query and search_query.strip() and not df.empty:
-    _haystack = (df["project_name"] + " " + df["developer_name"] + " " + df["city"] + " " + df["neighborhood"] + " " + df["address"]).str.lower()
+    _haystack = (df["project_name"] + " " + df["developer_name"] + " " + df["developer_raw"] + " " + df["city"] + " " + df["neighborhood"] + " " + df["address"]).str.lower()
     for term in search_query.lower().split():
         df = df[_haystack.loc[df.index].str.contains(term, na=False, regex=False)]
 
@@ -741,6 +761,8 @@ def detail_html(row) -> str:
         f'<div class="card-title" style="font-size:1.3rem">{html.escape(row["project_name"] or "פרויקט ללא שם")}</div>'
         '<div class="d-grid">'
         + cell("יזם", html.escape(dev_name(row["developer_name"])))
+        + (cell("רשום בהיתר / במקור", f'<span style="color:#94A3B8;font-size:0.85em">{html.escape(row["developer_raw"])}</span>')
+           if row["developer_raw"] and row["developer_raw"] != row["developer_name"] else "")
         + cell("עיר", html.escape(row["city"] or "—"))
         + cell("שכונה", html.escape(row["neighborhood"] or "—"))
         + cell("כתובת", html.escape(row["address"] or "—"))
@@ -760,6 +782,7 @@ def build_export(data: pd.DataFrame) -> pd.DataFrame:
     out = pd.DataFrame({
         "שם פרויקט": data["project_name"],
         "יזם": data["developer_name"].map(dev_name),
+        "יזם רשום במקור": data["developer_raw"],
         "עיר": data["city"],
         "שכונה": data["neighborhood"],
         "כתובת": data["address"],

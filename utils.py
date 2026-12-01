@@ -213,6 +213,54 @@ def resolve_dev_contact(dev, index: dict):
     return dev
 
 
+def dev_name_index(devs: dict, aliases: dict) -> dict:
+    """{raw name / normalized key -> developer_id}. `aliases` is {raw developer_name: developer_id} (developer_aliases);
+    aliases win over keys, so every raw string a project can carry resolves to its developer."""
+    index = {}
+    for did, d in devs.items():
+        for k in (d.get("normalized_key"), normalize_key(d.get("canonical_name") or "")):
+            if k:
+                index.setdefault(k, did)
+                index.setdefault(_ORDERLESS + " ".join(sorted(k.split())), did)   # word-order / reversed-initials variants
+    index.update({a: did for a, did in aliases.items() if did in devs})
+    return index
+
+
+_ORDERLESS = "\0"
+
+
+def _lookup_dev_id(name: str, name_index: dict):
+    """developer_id for a raw name: exact alias, then normalized key, then the word-order-insensitive key."""
+    if not name:
+        return None
+    k = normalize_key(name)
+    return name_index.get(name) or name_index.get(k) or name_index.get(_ORDERLESS + " ".join(sorted(k.split())))
+
+
+def resolve_dev_display_name(raw, dev_id, devs: dict, name_index: dict) -> str:
+    """Unified display name of a project's developer: the (unified) developers.canonical_name behind its developer_id.
+    A joint-venture string ('A, B' / 'A / B') shows each partner's canonical_name, de-duplicated, joined with ' / ' - but only when
+    EVERY part resolves to a real (non-placeholder) developer, otherwise the whole string's own developer is used (a comma
+    inside a single name / address must not split it). Placeholders and unlinked rows keep their raw text."""
+    raw = (raw or "").strip() if isinstance(raw, str) else ""
+    dev = devs.get(dev_id) if dev_id in devs else devs.get(_lookup_dev_id(raw, name_index))
+    if dev is not None and dev.get("is_placeholder"):
+        return raw or dev.get("canonical_name") or ""
+    parts = [p.strip() for p in _JV_SPLIT.split(raw) if p.strip()]
+    if len(parts) > 1:
+        names = []
+        for p in parts:
+            d = devs.get(_lookup_dev_id(p, name_index))
+            if d is None or d.get("is_placeholder") or not (d.get("canonical_name") or "").strip():
+                names = None
+                break
+            if d["canonical_name"].strip() not in names:
+                names.append(d["canonical_name"].strip())
+        if names:
+            return " / ".join(names)
+    return (dev.get("canonical_name") or "").strip() or raw if dev is not None else raw
+
+
 def gmail_compose_url(email, project_name="", address="") -> str:
     """https://mail.google.com/mail/?view=cm&fs=1&to=<email>&su=<Hebrew subject>; '' when the email is missing/invalid.
     A plain https link, so it opens reliably in a new browser tab (unlike mailto: which needs a desktop mail client)."""

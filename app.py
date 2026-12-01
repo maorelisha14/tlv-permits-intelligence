@@ -14,7 +14,8 @@ from supabase import create_client
 
 from nb_display import normalize_neighborhood_column
 from tlv_linker import address_key as tlv_address_key
-from utils import clean_street_address, dev_contact_index, developer_contact_links, grid_whatsapp_value, resolve_dev_contact
+from utils import (clean_street_address, dev_contact_index, dev_name_index, developer_contact_links, grid_whatsapp_value,
+                   resolve_dev_contact, resolve_dev_display_name)
 
 # ---------------------------------------------------------
 # 0. Design tokens
@@ -455,12 +456,31 @@ def fetch_developers(supabase) -> dict:
         return {}
 
 
+def fetch_developer_aliases(supabase) -> dict:
+    """{raw developer_name: developer_id} - {} if the table is unavailable."""
+    out, offset = {}, 0
+    try:
+        while True:
+            batch = (supabase.table("developer_aliases").select("alias,developer_id")
+                     .order("alias").range(offset, offset + PAGE_SIZE - 1).execute().data)
+            out.update({a["alias"]: a["developer_id"] for a in batch})
+            if len(batch) < PAGE_SIZE:
+                return out
+            offset += PAGE_SIZE
+    except Exception:
+        return {}
+
+
 def attach_developer_contacts(df: pd.DataFrame, supabase) -> pd.DataFrame:
     """Adds wa_url / wa_kind / mail_url. Message text uses the linked market project's name + city when there is one,
     else the permit address in Tel Aviv. Placeholder developers and unlinked rows get empty values."""
     devs = fetch_developers(supabase)
+    # unified developer display name (developers.canonical_name); the raw legal / SPV string as written in the permit is kept
+    name_index = dev_name_index(devs, fetch_developer_aliases(supabase))
+    df["developer_raw"] = df["developer_name"]
+    df["developer_name"] = [resolve_dev_display_name(r, did, devs, name_index) for r, did in zip(df["developer_raw"], df["developer_id"])]
     contact_index = dev_contact_index(devs)  # joint-venture strings fall back to their first component that has a contact
-    names = df["market_project_name"] if "market_project_name" in df.columns else pd.Series([None] * len(df), index=df.index)
+    names =df["market_project_name"] if "market_project_name" in df.columns else pd.Series([None] * len(df), index=df.index)
     cities = df["market_city"] if "market_city" in df.columns else pd.Series([None] * len(df), index=df.index)
     contacts = []
     for did, name, city, addr in zip(df["developer_id"], names, cities, df["address"]):
@@ -697,7 +717,7 @@ df = df_raw.copy()
 # a. free-text search: every whitespace-separated term must appear in at least one searchable field
 if search_query and search_query.strip():
     _haystack = (
-        df["address"] + " " + df["developer_name"] + " " + df["neighborhood"] + " "
+        df["address"] + " " + df["developer_name"] + " " + df["developer_raw"] + " " + df["neighborhood"] + " "
         + df["plan_number"] + " " + df["decision_status"]
     ).str.lower()
     for term in search_query.lower().split():
@@ -975,6 +995,8 @@ def render_dashboard(df: pd.DataFrame) -> None:
             display_df["וואטסאפ"] = [grid_whatsapp_value(u, k) for u, k in zip(_c["wa_url"], _c["wa_kind"])]
             display_df["אימייל"] = _c["gmail_url"].map(lambda u: u or None)       # https Gmail compose (mailto: fails w/o a mail client)
             display_df["כתובת אימייל"] = _c["email_addr"].map(lambda u: u or None)  # plain text, copyable
+            # raw legal / SPV developer string as written in the permit - shown only when it differs from the unified name
+            display_df["רשום בהיתר / במקור"] = [r if r and r != u else None for r, u in zip(_c["developer_raw"], _c["developer_name"])]
 
             # Market-enrichment columns are shown ONLY for the "בשיווק פעיל" view.
             market_cols = ["מקור נתונים", "Madlan", "Yad2", "התקדמות מכירות", "₪/מ\"ר", "טווח מחירים"]
@@ -987,7 +1009,7 @@ def render_dashboard(df: pd.DataFrame) -> None:
                     lambda v: f"{int(round(v)):,}" if pd.notna(v) and str(v).strip() not in ("", "None", "nan") else None)
 
             # No raw "None"/NaN in text cells -> em-dash (link columns stay empty: "—" is not a valid URL)
-            link_cols = {"קישור למסמך", "Yad2", "Madlan", "וואטסאפ", "אימייל", "כתובת אימייל"}
+            link_cols = {"קישור למסמך", "Yad2", "Madlan", "וואטסאפ", "אימייל", "כתובת אימייל", "רשום בהיתר / במקור"}
             for _c in display_df.columns:
                 if _c in link_cols or _c in ("תאריך החלטת ועדה", "יח״ד"):
                     continue
@@ -1014,6 +1036,7 @@ def render_dashboard(df: pd.DataFrame) -> None:
                     "וואטסאפ": st.column_config.LinkColumn("וואטסאפ", display_text=r"(?:#|tel:)(.+)$", width=col_width(115, "small"), **ALIGN_RIGHT),
                     "אימייל": st.column_config.LinkColumn("אימייל", display_text="✉️ Gmail", width=col_width(90, "small"), **ALIGN_RIGHT),
                     "כתובת אימייל": st.column_config.TextColumn("כתובת אימייל", width=col_width(190, "medium"), **ALIGN_RIGHT),
+                    "רשום בהיתר / במקור": st.column_config.TextColumn("רשום בהיתר / במקור", width=col_width(210, "medium"), **ALIGN_RIGHT),
                     "Madlan": st.column_config.LinkColumn("Madlan", display_text="Madlan 🔗", width=col_width(85, "small"), **ALIGN_RIGHT),
             }
             grid_kwargs = {"row_height": 34} if compact and _ST_VERSION >= (1, 50) else {}

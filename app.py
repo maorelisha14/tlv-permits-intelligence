@@ -14,7 +14,7 @@ from supabase import create_client
 
 from nb_display import normalize_neighborhood_column
 from tlv_linker import address_key as tlv_address_key
-from utils import clean_street_address, developer_contact_links, grid_whatsapp_value
+from utils import clean_street_address, dev_contact_index, developer_contact_links, grid_whatsapp_value, resolve_dev_contact
 
 # ---------------------------------------------------------
 # 0. Design tokens
@@ -445,7 +445,7 @@ def fetch_developers(supabase) -> dict:
     out, offset = {}, 0
     try:
         while True:
-            batch = (supabase.table("developers").select("id,is_placeholder,email,phone_mobile,phone_landline")
+            batch = (supabase.table("developers").select("id,canonical_name,normalized_key,is_placeholder,email,phone_mobile,phone_landline")
                      .order("id").range(offset, offset + PAGE_SIZE - 1).execute().data)
             out.update({d["id"]: d for d in batch})
             if len(batch) < PAGE_SIZE:
@@ -459,13 +459,14 @@ def attach_developer_contacts(df: pd.DataFrame, supabase) -> pd.DataFrame:
     """Adds wa_url / wa_kind / mail_url. Message text uses the linked market project's name + city when there is one,
     else the permit address in Tel Aviv. Placeholder developers and unlinked rows get empty values."""
     devs = fetch_developers(supabase)
+    contact_index = dev_contact_index(devs)  # joint-venture strings fall back to their first component that has a contact
     names = df["market_project_name"] if "market_project_name" in df.columns else pd.Series([None] * len(df), index=df.index)
     cities = df["market_city"] if "market_city" in df.columns else pd.Series([None] * len(df), index=df.index)
     contacts = []
     for did, name, city, addr in zip(df["developer_id"], names, cities, df["address"]):
         label = name if isinstance(name, str) and name.strip() else clean_street_address(addr)
         label = "" if label == NOT_SPECIFIED_LABEL else label
-        contacts.append(developer_contact_links(devs.get(did), label, city if isinstance(city, str) and city.strip() else "תל אביב-יפו", label))
+        contacts.append(developer_contact_links(resolve_dev_contact(devs.get(did), contact_index), label, city if isinstance(city, str) and city.strip() else "תל אביב-יפו", label))
     df["wa_url"] = [c["whatsapp"] for c in contacts]
     df["wa_kind"] = [c["wa_kind"] for c in contacts]
     df["mail_url"] = [c["email"] for c in contacts]

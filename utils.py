@@ -158,6 +158,61 @@ def mailto_url(email, project_name="", address="") -> str:
     return f"mailto:{e}?subject={_quote(subject, safe='')}"
 
 
+# ───────────────────────── developer name normalisation + contact resolution ─────────────────────────
+_QUOTES = re.compile(r"[\"'״׳’`]")  # dropped (not replaced by a space) so  בע"מ / בע״מ -> בעמ  and  נדל"ן -> נדלן
+_LEG = re.compile(
+    r"""\s*(בעמ|ltd\.?|limited|נדלן|נדל\s?ן|יזמות|ייזום|ויזמות|והשקעות|השקעות|אחזקות|החזקות|חברה|קבוצת|קבוצה|גרופ|group|holdings?|בניה|בנייה|ובניה|ובנייה|ובניין|בנין|ופיתוח|פיתוח|\(.*?\))\s*""",
+    re.I,
+)
+_JV_SPLIT = re.compile(r"\s*[,/]\s*")  # joint-venture strings: 'A בע"מ, B בע"מ' / 'A / B'
+
+
+def normalize_key(name: str) -> str:
+    """Developer normalized_key (conservative: only legal/generic suffix words are stripped). Used by build_developers.py
+    and by the web apps, so a developer name always resolves to the same key everywhere."""
+    n = _QUOTES.sub("", (name or "").lower())
+    n = _LEG.sub(" ", n)
+    n = re.sub(r"[.\-–,/&]", " ", n)
+    n = re.sub(r"\s+", " ", n).strip()
+    if not n:  # name made only of stripped words: fall back to the plain lower-cased name
+        n = re.sub(r"\s+", " ", _QUOTES.sub("", (name or "").lower())).strip()
+    return n
+
+
+def dev_has_contact(dev) -> bool:
+    """True when a developers-row dict has a usable WhatsApp / phone / email (a website alone is not a contact link)."""
+    if not isinstance(dev, dict) or dev.get("is_placeholder"):
+        return False
+    return bool(israeli_mobile(dev.get("phone_mobile")) or israeli_landline(dev.get("phone_landline")) or _clean(dev.get("email")))
+
+
+def dev_contact_index(devs: dict) -> dict:
+    """{normalized key: developers-row} over developers that HAVE a contact, indexed by both the stored normalized_key and
+    normalize_key(canonical_name) (older rows were keyed with an earlier normaliser). `devs` is {id: row}."""
+    index = {}
+    for d in devs.values():
+        if dev_has_contact(d):
+            for k in (d.get("normalized_key"), normalize_key(d.get("canonical_name") or "")):
+                if k:
+                    index.setdefault(k, d)
+    return index
+
+
+def resolve_dev_contact(dev, index: dict):
+    """The developers-row to take contacts from for a project row linked to `dev`.
+    1. dev itself when it has a contact; 2. otherwise, for a joint-venture name ('A, B' / 'A / B'), the first component
+    that resolves to a developer with a contact; 3. otherwise dev unchanged (-> no contact buttons). Placeholders never resolve."""
+    if not isinstance(dev, dict) or dev.get("is_placeholder") or dev_has_contact(dev):
+        return dev
+    parts = [p for p in _JV_SPLIT.split(dev.get("canonical_name") or "") if p.strip()]
+    if len(parts) > 1:
+        for p in parts:
+            hit = index.get(normalize_key(p))
+            if hit:
+                return hit
+    return dev
+
+
 def gmail_compose_url(email, project_name="", address="") -> str:
     """https://mail.google.com/mail/?view=cm&fs=1&to=<email>&su=<Hebrew subject>; '' when the email is missing/invalid.
     A plain https link, so it opens reliably in a new browser tab (unlike mailto: which needs a desktop mail client)."""

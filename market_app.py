@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 from supabase import create_client
 
 from nb_display import normalize_neighborhood_column
-from utils import developer_contact_links, grid_whatsapp_value
+from utils import dev_contact_index, developer_contact_links, grid_whatsapp_value, resolve_dev_contact
 
 # ---------------------------------------------------------
 # 0. Design tokens (Emerald / Deep Teal)
@@ -368,7 +368,7 @@ def fetch_developers(supabase) -> dict:
     out, offset = {}, 0
     try:
         while True:
-            batch = (supabase.table("developers").select("id,is_placeholder,email,phone_mobile,phone_landline")
+            batch = (supabase.table("developers").select("id,canonical_name,normalized_key,is_placeholder,email,phone_mobile,phone_landline")
                      .order("id").range(offset, offset + PAGE_SIZE - 1).execute().data)
             out.update({d["id"]: d for d in batch})
             if len(batch) < PAGE_SIZE:
@@ -472,7 +472,8 @@ def load_market_data(refresh_bucket: int = 0) -> pd.DataFrame:
 
     # developer contacts (developers table via developer_id); placeholders / unlinked rows -> all empty
     devs = fetch_developers(supabase)
-    contacts = [developer_contact_links(devs.get(did), pn, c, a)
+    contact_index = dev_contact_index(devs)  # joint-venture strings fall back to their first component that has a contact
+    contacts = [developer_contact_links(resolve_dev_contact(devs.get(did), contact_index), pn, c, a)
                 for did, pn, c, a in zip(df["developer_id"], df["project_name"], df["city"], df["address"])]
     df["wa_url"] = [c["whatsapp"] for c in contacts]      # wa.me for mobiles, tel: fallback for landlines
     df["wa_kind"] = [c["wa_kind"] for c in contacts]      # 'wa' | 'tel' | ''

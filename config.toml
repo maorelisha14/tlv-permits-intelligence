@@ -1,0 +1,12 @@
+# Pin the theme so the dashboard looks identical in system light/dark mode.
+# (st.dataframe is drawn on a canvas and only follows this theme, not CSS.)
+[theme]
+base = "light"
+primaryColor = "#2563EB"
+backgroundColor = "#F1F5F9"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#0F172A"
+font = "sans serif"
+
+[client]
+toolbarMode = "minimal"

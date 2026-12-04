@@ -1,4 +1,4 @@
-import html
+﻿import html
 import inspect
 import io
 import json
@@ -10,10 +10,13 @@ from pathlib import Path
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+from plotly.subplots import make_subplots
 from dotenv import load_dotenv
 from supabase import create_client
 
 from nb_display import normalize_neighborhood_column
+from transit_scope import in_whitelist as transit_in_scope
+from transit_ui import TRANSIT_COLUMNS, render_transit_panel
 from utils import (dev_contact_index, dev_name_index, developer_contact_links, grid_whatsapp_value, resolve_dev_contact,
                    resolve_dev_display_name)
 
@@ -144,6 +147,20 @@ header[data-testid="stHeader"] { background: transparent !important; }
 .stApp .stTabs [role="tab"]:hover { background: #CBD5E1 !important; }
 .stApp .stTabs [role="tab"][aria-selected="true"] { background: #0D9488 !important; box-shadow: 0 4px 12px rgba(13,148,136,0.30) !important; }
 .stApp .stTabs [role="tab"][aria-selected="true"], .stApp .stTabs [role="tab"][aria-selected="true"] * { color: #FFFFFF !important; }
+/* project-panel tab bar (the 4-tab list): full width, tabs share it evenly, labels wrap instead of clipping / scrolling */
+.stApp .stTabs [role="tablist"]:has(> [role="tab"]:nth-of-type(4)) {
+  width: 100% !important; max-width: 100% !important; box-sizing: border-box; overflow: visible !important;
+  padding: 6px 8px !important; gap: 6px; justify-content: space-between; display: flex;
+}
+.stApp .stTabs [role="tablist"]:has(> [role="tab"]:nth-of-type(4)) > [role="tab"] {
+  flex: 1 1 0 !important; min-width: 0 !important; width: auto !important; justify-content: center; align-items: center;
+  padding-inline: 0.55rem !important; padding-block: 8px !important;
+}
+.stApp .stTabs [role="tablist"]:has(> [role="tab"]:nth-of-type(4)) > [role="tab"],
+.stApp .stTabs [role="tablist"]:has(> [role="tab"]:nth-of-type(4)) > [role="tab"] * {
+  font-size: 0.86rem !important; white-space: normal !important; text-align: center !important; line-height: 1.25 !important;
+  overflow-wrap: anywhere; overflow: visible !important; text-overflow: clip !important;
+}
 
 /* sidebar */
 [data-testid="stSidebar"] { background: #FFFFFF !important; border-left: 1px solid var(--border); border-right: 1px solid var(--border); }
@@ -211,6 +228,30 @@ header[data-testid="stHeader"] { background: transparent !important; }
 .stApp .badge { display: inline-block; border-radius: 999px; padding: 2px 10px; font-size: 0.74rem; font-weight: 700; }
 .stApp .badge.target { background: #059669; color: #FFFFFF !important; }
 .stApp .badge.merged { background: #CCFBF1; color: #0F766E !important; border: 1px solid #5EEAD4; }
+.stApp .badge.ok { background: #D1FAE5; color: #065F46 !important; border: 1px solid #6EE7B7; }
+.stApp .badge.warn { background: #FEF3C7; color: #92400E !important; border: 1px solid #FCD34D; }
+.stApp .badge.grey { background: #E2E8F0; color: #334155 !important; border: 1px solid #CBD5E1; }
+.stApp .chip-tag { display: inline-block; background: #CCFBF1; color: #0F766E !important; border: 1px solid #5EEAD4; border-radius: 999px;
+  padding: 3px 12px; margin: 0 0 6px 6px; font-size: 0.85rem; font-weight: 700; }
+.stApp .kv-row { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; border-bottom: 1px dashed #E2E8F0; direction: rtl; }
+.stApp .kv-row:last-child { border-bottom: none; }
+.stApp .kv-row .k { color: #64748B !important; font-size: 0.85rem; font-weight: 600; }
+.stApp .kv-row .v { color: #0F172A !important; font-size: 0.92rem; font-weight: 700; text-align: left; }
+.stApp .panel-head { background: #FFFFFF; border: 1px solid var(--border); border-radius: 16px; border-right: 6px solid #0D9488; padding: 16px 22px;
+  direction: rtl; text-align: right; margin-top: 8px; }
+.stApp .panel-head .ph-title { color: #0F172A !important; font-size: 1.3rem; font-weight: 800; }
+.stApp .panel-head .ph-sub { color: #475569 !important; font-size: 0.92rem; margin-top: 4px; }
+
+/* st.metric: smaller value font + no ellipsis so full prices (e.g. ₪6,467,500) and long KPI labels are always readable */
+[data-testid="stMetric"] { padding: 4px 0 6px 0 !important; }
+[data-testid="stMetricValue"], [data-testid="stMetricValue"] > div, [data-testid="stMetricValue"] * {
+  font-size: clamp(1.1rem, 1.55vw, 1.5rem) !important; line-height: 1.25 !important; font-weight: 800 !important;
+  overflow: visible !important; text-overflow: clip !important; white-space: nowrap !important; max-width: none !important;
+}
+[data-testid="stMetricLabel"], [data-testid="stMetricLabel"] *, [data-testid="stMetricLabel"] p {
+  font-size: 0.82rem !important; line-height: 1.25 !important; font-weight: 600 !important;
+  overflow: visible !important; text-overflow: clip !important; white-space: normal !important; max-width: none !important;
+}
 .stApp a.src-link, .stApp a.src-link:visited {
   display: inline-block; border: 1px solid #0D9488; color: #0D9488 !important; background: #FFFFFF; border-radius: 8px;
   padding: 2px 10px; font-size: 0.8rem; font-weight: 700; text-decoration: none;
@@ -248,17 +289,19 @@ header[data-testid="stHeader"] { background: transparent !important; }
   [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:has(.kpi-card), [data-testid="stHorizontalBlock"] > [data-testid="column"]:has(.kpi-card) { min-width: 100% !important; flex: 1 1 100% !important; }
 }
 
-/* High-contrast dark inputs (same as the Tel Aviv app, kept last so they win the cascade) */
-.stApp input, .stApp textarea, div[data-testid="stTextInput"] input, div[data-testid="stSelectbox"] *, div[data-testid="stMultiSelect"] *,
-div[data-baseweb="select"] *, div[data-baseweb="input"] *, div[data-baseweb="popover"] *, [role="listbox"] *, [role="option"] * {
-  color: #FFFFFF !important; -webkit-text-fill-color: #FFFFFF !important; caret-color: #FFFFFF !important;
-}
-div[data-baseweb="input"], div[data-baseweb="select"] > div, div[data-baseweb="popover"] ul, [role="listbox"] { background-color: #134E4A !important; }
+/* Readable inputs: dark text on light controls (placeholders + labels included); tags stay white on teal; tooltips RTL */
+.stApp input, .stApp textarea, div[data-testid="stTextInput"] input { color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; caret-color: #0F172A !important; }
+div[data-testid="stSelectbox"] *, div[data-testid="stMultiSelect"] *, div[data-baseweb="select"] *, div[data-baseweb="input"] *,
+div[data-baseweb="popover"] *, [role="listbox"] *, [role="option"] * { color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; }
+div[data-baseweb="input"], div[data-baseweb="select"] > div { background-color: #FFFFFF !important; border-color: #CBD5E1 !important; }
+div[data-baseweb="popover"] ul, [role="listbox"] { background-color: #FFFFFF !important; }
 [role="option"]:hover, [role="option"][aria-selected="true"],
-div[data-baseweb="popover"] li[data-baseweb="option"]:hover, div[data-baseweb="popover"] li[data-baseweb="option"][aria-selected="true"] { background-color: #0F766E !important; }
+div[data-baseweb="popover"] li[data-baseweb="option"]:hover, div[data-baseweb="popover"] li[data-baseweb="option"][aria-selected="true"] { background-color: #CCFBF1 !important; }
 .stApp input::placeholder, .stApp textarea::placeholder, div[data-baseweb="select"] ::placeholder {
-  color: rgba(255,255,255,0.7) !important; -webkit-text-fill-color: rgba(255,255,255,0.7) !important; opacity: 1 !important;
+  color: #64748B !important; -webkit-text-fill-color: #64748B !important; opacity: 1 !important;
 }
+.stApp span[data-baseweb="tag"], .stApp span[data-baseweb="tag"] * { color: #FFFFFF !important; -webkit-text-fill-color: #FFFFFF !important; }
+[data-testid="stTooltipContent"], [data-testid="stTooltipContent"] * { direction: rtl !important; text-align: right !important; unicode-bidi: plaintext; }
 </style>
 """
 st.markdown(BASE_CSS, unsafe_allow_html=True)
@@ -310,11 +353,133 @@ def init_supabase():
     return create_client(SUPABASE_URL, SUPABASE_KEY)
 
 
+# ---------------------------------------------------------
+# Favorites ("❤️ אהבתי") + editable developer deal terms.
+# GUARDRAIL: these helpers touch ONLY public.project_favorites. market_target_projects is read-only here.
+# ---------------------------------------------------------
+FAV_TABLE = "project_favorites"
+FAV_FIELDS = {  # db column -> Hebrew grid label
+    "payment_terms": "תנאי תשלום",
+    "indexation_exemption": "פטור מהצמדות",
+    "lawyer_fee_exemption": 'פטור שכ"ט עו"ד יזם',
+    "parking": "חניה",
+    "storage": "מחסן",
+    "air_conditioning": "מזגן",
+    "mamad": 'ממ"ד',
+}
+
+
+FAV_BOOL = ("indexation_exemption", "lawyer_fee_exemption", "storage", "air_conditioning", "mamad")
+FAV_CHOICES = {"payment_terms": ["", "10-90", "15-85", "20-80"], "parking": ["", "תת קרקעית", "מתקן", "אין"]}
+FAV_DEFAULTS = {k: (False if k in FAV_BOOL else "") for k in FAV_FIELDS}   # a newly liked project starts with these
+
+
+def fav_bool(v) -> bool:
+    """Legacy-safe: bool / '' / None / NaN / 'true' / 'כן' ... -> clean python bool."""
+    if isinstance(v, str):
+        return v.strip().lower() in ("true", "t", "1", "yes", "y", "כן", "v", "✓", "✔")
+    try:
+        return False if v is None or pd.isna(v) else bool(v)
+    except (TypeError, ValueError):
+        return False
+
+
+def fav_choice(v, options: list) -> str:
+    """None / NaN / unexpected legacy value -> '' so SelectboxColumn always renders."""
+    if v is None or (not isinstance(v, str) and pd.isna(v)):
+        return ""
+    s = str(v).strip()
+    return s if s in options else ""
+
+
+def _native(v):
+    """numpy / pandas scalar -> plain python (supabase-py JSON-encodes the payload)."""
+    return v.item() if hasattr(v, "item") else v
+
+
+def load_favorites() -> dict:
+    """{str(project_id): row} for every is_favorite = true row. Never cached: it must reflect the latest save."""
+    try:
+        rows = init_supabase().table(FAV_TABLE).select("*").eq("is_favorite", True).execute().data or []
+    except Exception as e:  # noqa: BLE001
+        st.session_state["_fav_error"] = str(e)[:200]
+        return {}
+    st.session_state.pop("_fav_error", None)
+    return {str(r["project_id"]): r for r in rows}
+
+
+def _now() -> str:
+    return pd.Timestamp.now("UTC").isoformat()
+
+
+def set_favorite_flags(likes: list, unlikes: list) -> None:
+    """Soft like / unlike. NEVER deletes a project_favorites row and never touches the 7 deal-term columns of an existing row.
+    like   -> existing row: update ONLY is_favorite=True (+updated_at, saved terms reappear); no row yet: insert with empty terms.
+    unlike -> update ONLY is_favorite=False (+updated_at); terms stay in the DB."""
+    sb_client = init_supabase()
+    wanted = {str(_native(p)): _native(p) for p in list(likes) + list(unlikes)}
+    if not wanted:
+        return
+    existing = {str(r["project_id"]) for r in (sb_client.table(FAV_TABLE).select("project_id").execute().data or [])}
+    now = _now()
+    inserts = [{"project_id": _native(p), "is_favorite": True, **FAV_DEFAULTS, "updated_at": now}
+               for p in likes if str(_native(p)) not in existing]
+    if inserts:
+        sb_client.table(FAV_TABLE).insert(inserts).execute()
+    for p in likes:
+        if str(_native(p)) in existing:
+            sb_client.table(FAV_TABLE).update({"is_favorite": True, "updated_at": now}).eq("project_id", _native(p)).execute()
+    for p in unlikes:
+        if str(_native(p)) in existing:
+            sb_client.table(FAV_TABLE).update({"is_favorite": False, "updated_at": now}).eq("project_id", _native(p)).execute()
+
+
+def like_project(project_id) -> None:
+    set_favorite_flags([project_id], [])
+
+
+def unlike_project(project_id) -> None:
+    set_favorite_flags([], [project_id])
+
+
+def toggle_favorite(label, project_id, currently_fav: bool) -> None:
+    """Soft toggle + toast + clean rerun. The table selection is reset (rows re-pin, positions shift) and the project stays open via `_sel_label`."""
+    try:
+        (unlike_project if currently_fav else like_project)(project_id)
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"עדכון המועדפים נכשל: {exc}")
+        return
+    st.session_state["_sel_label"] = label
+    st.session_state["_tbl_ver"] = st.session_state.get("_tbl_ver", 0) + 1
+    st.session_state["_fav_toast"] = "הוסר מהמועדפים" if currently_fav else "נוסף למועדפים ❤️"
+    st.rerun()
+
+
+def save_favorite_edits(edits: list) -> tuple[int, int]:
+    """edits: [{'project_id', 'is_favorite', <7 fields>}] -> (liked, soft-unliked). One upsert: edited terms are saved for every row;
+    an unchecked row gets is_favorite=False but is never deleted and keeps its terms."""
+    now = _now()
+    rows = [{"project_id": _native(e["project_id"]), "is_favorite": bool(e.get("is_favorite", True)), "updated_at": now,
+             **{k: (fav_bool(e.get(k)) if k in FAV_BOOL else fav_choice(e.get(k), FAV_CHOICES[k])) for k in FAV_FIELDS}} for e in edits]
+    for r, e in zip(rows, edits):
+        for k in FAV_CHOICES:
+            if not r[k] and e.get("_keep_" + k):
+                r[k] = e["_keep_" + k]
+    if rows:
+        init_supabase().table(FAV_TABLE).upsert(rows, on_conflict="project_id").execute()
+    n_on = sum(r["is_favorite"] for r in rows)
+    return n_on, len(rows) - n_on
+
+
 EXPECTED_COLUMNS = {
     "id": None, "project_name": "", "developer_name": "", "city": "", "address": "",
     "total_units": None, "is_target_unit_count": False, "price_min": None, "price_max": None, "source_urls": None,
     "price_per_sqm": None, "sold_units_count": None, "neighborhood": None, "developer_id": None,
+    # LRT + Metro proximity (enrich_transit.py): shown only in the project panel's transit tab, never as table columns
+    **TRANSIT_COLUMNS,
 }
+
+
 _URL_RE = re.compile(r"https?://[^\s\"'<>,\]\[{}]+", re.I)
 
 
@@ -394,6 +559,140 @@ def fetch_developer_aliases(supabase) -> dict:
         return {}
 
 
+# ---------------------------------------------------------
+# 3b. Stage 3 helpers - Channel A data (neighborhood_metrics, audience / deal signals) with Hebrew display labels
+# ---------------------------------------------------------
+METRICS_TABLE = "neighborhood_metrics"
+TOWN_LABEL = "כלל היישוב"
+# STRICT FIELD POLICY: these two are stored for internal use only and are dropped at load time -> they can never reach the UI.
+INTERNAL_METRIC_COLUMNS = ("internal_price_yoy_3r", "internal_price_change_idx")
+
+# stored tag (raw_data.audience_signals.tags[]) -> natural Hebrew label.  Filtering always uses the stored tag.
+AUDIENCE_LABELS = {
+    "shabbat_elevator": "מעלית שבת",
+    "sukkah_balcony": "מרפסת סוכה",
+    "double_sink": "כיור כפול",
+    "synagogue": "בית כנסת",
+    "hightech": "הייטק",
+    "light_rail": "רכבת קלה",
+    "urban_renewal": "פינוי בינוי",
+    "tama38": 'תמ"א 38',
+    "price_for_resident_program": "מחיר למשתכן",
+}
+PROFILE_ORDER = ["חילוני", "חילוני-מסורתי", "מסורתי", "דתי / דתי-לאומי", "דתי-חרדי", "חרדי", "מעורב", "ערבי"]
+STREAM_ORDER = ["חרדי - ליטאי", "חרדי - חסידי", "חרדי - ספרדי", 'חרדי - חב"ד', "חרדי - אשכנזי (לא מובחן)", "חרדי - מעורב / כלל-חרדי"]
+AMENITY_LABELS = {"parking": "חניה", "storage": "מחסן", "balcony": "מרפסת", "garden": "גינה / דירות גן", "pool": "בריכה", "gym": "חדר כושר",
+                  "lobby": "לובי", "concierge": "שמירה / קבלה", "safe_room": 'ממ"ד', "view": "נוף", "rooftop": "גג / פנטהאוז", "smart_home": "בית חכם",
+                  "park_nearby": "ליד פארק", "duplex": "דופלקס", "elevator": "מעלית"}
+STAGE_LABELS = {"planning": "בתכנון", "pre_construction": "לפני תחילת בנייה", "under_construction": "בבנייה", "completed": "הושלם",
+                "on_hold": "מוקפא", "rejected": "נדחה", "sales_completed": "המכירות הושלמו"}
+SIZE_LABELS = {"small": "פרויקט קטן (עד 14 יח״ד)", "boutique": "בוטיק (15 עד 30 יח״ד)", "mid": "בינוני (31 עד 60 יח״ד)", "large": "גדול (מעל 60 יח״ד)"}
+PROMO_LABELS = {"on_sale": "במבצע", "new_project": "פרויקט חדש", "last_units": "דירות אחרונות", "marketing_discount_banner": "באנר הטבה שיווקי"}
+PROFILE_LEVEL_LABELS = {"stat_area": "האזור הסטטיסטי של הפרויקט", "neighborhood": "השכונה", "locality": "היישוב"}
+STREAM_BASIS_LABELS = {"ballot_box_votes": "לפי יחס ג׳ (יהדות התורה) מול ש״ס בקלפיות", "name_marker": "לפי סימון בשם השכונה", "verified_source": "לפי מקור מאומת"}
+SECTOR_LABELS = {"secular": "חילוני", "traditional": "מסורתי", "religious_national": "דתי-לאומי", "haredi": "חרדי", "arab": "ערבי", "mixed": "מעורב"}
+MAYA_STATUS_LABELS = {"pipeline": "בתכנון (צנרת)", "pre_construction": "לפני תחילת בנייה", "under_construction": "בבנייה", "sales_completed": "המכירות הושלמו"}
+DELIVERY_HORIZON_LABELS = {
+    "immediate_or_delivered": "אכלוס מיידי / נמסר", "under_2y": "עד שנתיים", "2_to_4y": "שנתיים עד 4 שנים (חלון ~3 שנים)", "over_4y": "מעל 4 שנים",
+}
+COORD_PRECISION_LABELS = {"exact": "כתובת מדויקת", "interpolated": "הערכה לאורך הרחוב", "street": "רמת רחוב"}
+COORD_SOURCE_LABELS = {"google_geocode": "גיאוקוד גוגל", "listing_record": "קואורדינטות מודעה", "location_enrichment": "העשרת מיקום",
+                       "neighborhood_enrichment": "העשרת שכונה"}
+
+
+def raw_dict(raw) -> dict:
+    """raw_data may arrive as a dict or a JSON string -> dict ({} when unusable)."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (ValueError, TypeError):
+            return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def signal_block(raw, key: str) -> dict:
+    v = raw_dict(raw).get(key)
+    return v if isinstance(v, dict) else {}
+
+
+def audience_tags(raw) -> list:
+    """Stored tags of a project; missing / null / non-list -> [] (never raises)."""
+    tags = signal_block(raw, "audience_signals").get("tags")
+    return [str(t) for t in tags if t] if isinstance(tags, (list, tuple)) else []
+
+
+def tag_label(tag: str) -> str:
+    return AUDIENCE_LABELS.get(tag, tag)
+
+
+def delivery_label(d: dict) -> str:
+    y, m, prec = d.get("delivery_year"), d.get("delivery_month"), d.get("delivery_precision")
+    if d.get("immediate_occupancy") or prec == "immediate":
+        return "אכלוס מיידי"
+    if not y:
+        return ""
+    try:
+        y = int(y)
+        if prec == "quarter" and m:
+            return f"רבעון {(int(m) + 1) // 3} {y}"
+        if prec == "month" and m:
+            return f"{int(m):02d}/{y}"
+        return str(y)
+    except (TypeError, ValueError):
+        return ""
+
+
+def deal_text(d: dict) -> str:
+    """One readable Hebrew line out of raw_data.deal_signals (empty when there is nothing to say)."""
+    if not d:
+        return ""
+    parts = []
+    if d.get("payment_split"):
+        parts.append(f"תנאי תשלום {d['payment_split']}")
+    elif d.get("installments"):
+        parts.append("תנאי תשלום גמישים")
+    if d.get("no_index_linkage"):
+        parts.append("ללא הצמדה למדד")
+    if d.get("financing_benefit"):
+        parts.append("הטבת מימון")
+    if d.get("contractor_loan"):
+        parts.append("הלוואת קבלן")
+    if d.get("balance_near_delivery"):
+        parts.append("יתרה בסמוך לאכלוס")
+    if isinstance(d.get("equity_required_nis"), (int, float)):
+        parts.append(f"הון עצמי מ-₪{int(d['equity_required_nis']):,}")
+    dl = delivery_label(d)
+    if dl:
+        parts.append(f"אכלוס: {dl}")
+    if d.get("in_3y_window"):
+        parts.append("בחלון ~3 שנים")
+    if isinstance(d.get("remaining_units"), (int, float)):
+        parts.append(f"נותרו {int(d['remaining_units'])} יח״ד")
+    return " · ".join(parts)
+
+
+@st.cache_data(ttl=300)
+def load_neighborhood_metrics(refresh_bucket: int = 0):
+    """-> ({(city, neighborhood): row dict}, error text).  Never raises: a missing table just disables the panel.
+    The two internal columns are removed HERE so nothing downstream can display them."""
+    try:
+        supabase = init_supabase()
+        rows, offset = [], 0
+        while True:
+            batch = (supabase.table(METRICS_TABLE).select("*").order("id").range(offset, offset + PAGE_SIZE - 1).execute().data)
+            rows.extend(batch)
+            if len(batch) < PAGE_SIZE:
+                break
+            offset += PAGE_SIZE
+        out = {}
+        for r in rows:
+            r = {k: v for k, v in r.items() if k not in INTERNAL_METRIC_COLUMNS}
+            out[(r["city"], r["neighborhood"])] = r
+        return out, ""
+    except Exception as e:  # noqa: BLE001
+        return {}, str(e)[:200]
+
+
 @st.cache_data(ttl=300)
 def load_market_data(refresh_bucket: int = 0) -> pd.DataFrame:
     """`refresh_bucket` only exists to bust the cache at the user-selected auto-refresh rate."""
@@ -452,6 +751,8 @@ def load_market_data(refresh_bucket: int = 0) -> pd.DataFrame:
     for col in ("project_name", "developer_name", "city", "address", "neighborhood"):
         df[col] = df[col].fillna("").astype(str).str.strip()
     df.loc[df["neighborhood"].str.lower().isin(["none", "nan", "null"]), "neighborhood"] = ""
+    # the DB label BEFORE the display-only Tel Aviv normalisation below: this is the join key into neighborhood_metrics
+    df["neighborhood_raw"] = df["neighborhood"]
     # display-only: Old North sub-areas -> one label, only for Tel Aviv rows (other cities keep their names)
     _tlv = df["city"].str.startswith("תל אביב")
     df.loc[_tlv, "neighborhood"] = normalize_neighborhood_column(df.loc[_tlv, "neighborhood"])
@@ -485,6 +786,19 @@ def load_market_data(refresh_bucket: int = 0) -> pd.DataFrame:
     ]
     df["is_target"] = df["total_units"].between(15, 30).fillna(False).astype(bool)
     df["has_price"] = df["price_min"].notna() | df["price_max"].notna()
+
+    # Stage 3: Channel A signals stored in raw_data (audience_signals / deal_signals / cbs_stat_area) -> filterable + readable columns
+    df["aud_tags"] = [audience_tags(r) for r in df["raw_data"]]
+    df["aud_text_available"] = [bool(signal_block(r, "audience_signals").get("text_available")) for r in df["raw_data"]]
+    df["audience_text"] = [" · ".join(tag_label(t) for t in tags) for tags in df["aud_tags"]]
+    df["deal_signals"] = [signal_block(r, "deal_signals") for r in df["raw_data"]]
+    df["deal_text"] = [deal_text(d) for d in df["deal_signals"]]
+    df["cbs_stat_area"] = [signal_block(r, "cbs_stat_area") for r in df["raw_data"]]
+    # target audience profile (Knesset-25 ballot boxes -> stat area / neighborhood / locality) + Haredi sub-stream
+    df["project_features"] = [signal_block(r, "project_features") for r in df["raw_data"]]
+    df["aud_profile_info"] = [signal_block(r, "target_audience_profile") for r in df["raw_data"]]
+    df["aud_profile"] = [str(p.get("profile") or "") for p in df["aud_profile_info"]]
+    df["haredi_stream"] = [str(p.get("haredi_stream") or "") for p in df["aud_profile_info"]]
 
     # developer contacts (developers table via developer_id); placeholders / unlinked rows -> all empty
     devs = fetch_developers(supabase)
@@ -523,6 +837,37 @@ except Exception as e:
         )
     st.error(msg)
     st.stop()
+
+NM, NM_ERROR = load_neighborhood_metrics(refresh_bucket_for(refresh_secs))  # {(city, neighborhood): metrics row}
+
+
+def metrics_for(city: str, nb_raw: str):
+    """-> (metrics row | None, kind).  kind: 'neighborhood' | 'town' (project IS in a 'כלל היישוב' town) |
+    'city_fallback' (no row for the neighborhood -> the city-level row) | 'none'."""
+    if nb_raw and nb_raw != TOWN_LABEL and (city, nb_raw) in NM:
+        return NM[(city, nb_raw)], "neighborhood"
+    if (city, TOWN_LABEL) in NM:
+        return NM[(city, TOWN_LABEL)], ("town" if nb_raw == TOWN_LABEL else "city_fallback")
+    return None, "none"
+
+
+SECTOR_TO_PROFILE = {"secular": "חילוני", "traditional": "מסורתי", "religious_national": "דתי / דתי-לאומי", "haredi": "חרדי", "arab": "ערבי", "mixed": "מעורב"}
+
+
+def _profile_fallback(r):
+    nbm, _k = metrics_for(r["city"], r["neighborhood_raw"])
+    if not nbm:
+        return "", ""
+    return (nbm.get("target_audience_profile") or SECTOR_TO_PROFILE.get(nbm.get("sector_profile")) or "", nbm.get("haredi_stream") or "")
+
+
+if not df_raw.empty:
+    _miss = df_raw.index[df_raw["aud_profile"] == ""]
+    if len(_miss):
+        df_raw = df_raw.copy()
+        for _i in _miss:
+            _p, _st = _profile_fallback(df_raw.loc[_i])
+            df_raw.at[_i, "aud_profile"], df_raw.at[_i, "haredi_stream"] = _p, _st
 
 # ---------------------------------------------------------
 # 4. Sidebar - filters
@@ -581,6 +926,32 @@ selected_devs = sb.multiselect(
 )
 sb.markdown('<div class="sb-divider"></div>', unsafe_allow_html=True)
 
+sb.markdown('<div class="sb-section">🎯 סינון לפי אוכלוסיית יעד</div>', unsafe_allow_html=True)
+_prof_counts = df_raw["aud_profile"][df_raw["aud_profile"] != ""].value_counts().to_dict() if not df_raw.empty else {}
+prof_options = [p for p in PROFILE_ORDER if p in _prof_counts] + sorted(p for p in _prof_counts if p not in PROFILE_ORDER)
+selected_profiles = sb.multiselect(
+    "פרופיל דמוגרפי-תרבותי", options=prof_options, default=[], format_func=lambda p: f"{p} ({_prof_counts[p]:,})",
+    key="flt_profile", placeholder="כל הפרופילים", label_visibility="collapsed",
+    help="מבוסס על תוצאות הבחירות לכנסת ה-25 לפי קלפיות, מיושבות לאזור סטטיסטי של למ״ס. קלפי ממוקמת לפי מקום הקלפי ולא לפי מקום מגורי המצביעים.",
+)
+_stream_counts = df_raw["haredi_stream"][df_raw["haredi_stream"] != ""].value_counts().to_dict() if not df_raw.empty else {}
+stream_options = [s for s in STREAM_ORDER if s in _stream_counts] + sorted(s for s in _stream_counts if s not in STREAM_ORDER)
+HAREDI_PROFILE = "חרדי"   # exact label only (not "דתי-חרדי")
+if "flt_stream" in st.session_state:   # a sub-stream chosen earlier must never survive without its option (e.g. after a data refresh)
+    st.session_state["flt_stream"] = [s for s in st.session_state["flt_stream"] if s in stream_options]
+if HAREDI_PROFILE in selected_profiles and stream_options:
+    # the Haredi sub-stream filter exists only while the "חרדי" profile is selected
+    selected_streams = sb.multiselect(
+        "זרמים בציבור החרדי", options=stream_options, format_func=lambda s: f"{s} ({_stream_counts[s]:,})",
+        key="flt_stream", placeholder="כל הזרמים החרדיים", label_visibility="collapsed",
+        help="חרדי - אשכנזי / ספרדי / מעורב נקבעים מיחס ג׳ (יהדות התורה) מול ש״ס בקלפיות. חסידי, ליטאי וחב״ד רק כשיש סימון בשם השכונה או מקור מאומת.",
+    )
+else:
+    st.session_state["flt_stream"] = []   # reset to "כל הזרמים החרדיים": no hidden sub-stream filtering
+    selected_streams = []
+sb.caption("הסינון לפי פרופיל מבוסס על הצבעה לכנסת ה-25 באזור הסטטיסטי של הפרויקט (או בשכונה / ביישוב כשאין נתון מדויק יותר). הערכה סטטיסטית, לא נתון על דיירי הפרויקט.")
+sb.markdown('<div class="sb-divider"></div>', unsafe_allow_html=True)
+
 sb.markdown('<div class="sb-section">💰 טווח מחיר (₪)</div>', unsafe_allow_html=True)
 price_range = sb.slider(
     "טווח מחיר", min_value=PRICE_FLOOR, max_value=PRICE_CEIL, value=(PRICE_FLOOR, PRICE_CEIL),
@@ -591,6 +962,8 @@ sb.markdown('<div class="sb-divider"></div>', unsafe_allow_html=True)
 
 sb.markdown('<div class="sb-section">🔗 מקור</div>', unsafe_allow_html=True)
 source_filter = sb.radio("מקור", [SOURCE_ALL, SOURCE_MERGED, SOURCE_MADLAN, SOURCE_YAD2], index=0, label_visibility="collapsed")
+sb.markdown('<div class="sb-divider"></div>', unsafe_allow_html=True)
+fav_only = sb.checkbox("❤️ הצג רק פרויקטים שאהבתי", value=False, key="flt_fav_only")
 
 # ---------------------------------------------------------
 # 5. Filtering
@@ -615,6 +988,10 @@ if selected_neighborhoods:
     df = df[df["neighborhood"].isin(selected_neighborhoods)]
 if selected_devs:
     df = df[df["developer_name"].isin(selected_devs)]
+if selected_profiles and not df.empty:
+    df = df[df["aud_profile"].isin(selected_profiles)]
+if selected_streams and not df.empty:
+    df = df[df["haredi_stream"].isin(selected_streams)]
 
 # price: a project matches when its [price_min, price_max] interval overlaps the chosen range
 _lo = df["price_min"].fillna(df["price_max"])
@@ -628,6 +1005,13 @@ elif source_filter == SOURCE_MADLAN:
     df = df[df["madlan_url"].notna()]
 elif source_filter == SOURCE_YAD2:
     df = df[df["yad2_url"].notna()]
+
+# favorites: reloaded from public.project_favorites on every run -> persists across sessions / reloads
+FAVS = load_favorites()
+df = df.copy()
+df["is_favorite"] = df["id"].map(lambda i: str(i) in FAVS).astype(bool) if len(df) else pd.Series(dtype=bool)
+if fav_only:
+    df = df[df["is_favorite"]]
 
 
 # ---------------------------------------------------------
@@ -792,6 +1176,8 @@ def build_export(data: pd.DataFrame) -> pd.DataFrame:
         "מחיר מקסימום": data["price_max"],
         'מחיר למ"ר': data["price_per_sqm"].map(fmt_ppsqm),
         "קצב מכירות / נמכרו": [fmt_sales(s, t) for s, t in zip(data["sold_units_count"], data["total_units"])],
+        "מאפייני פרויקט": data["audience_text"],   # physical / lifestyle tags (NOT a demographic target audience)
+        "תנאי עסקה ואכלוס": data["deal_text"],
         "מדלן": data["madlan_url"],
         "יד 2": data["yad2_url"],
         "מאוחד": data["is_merged"].map({True: "כן", False: "לא"}),
@@ -909,8 +1295,444 @@ def render_analytics(data: pd.DataFrame) -> None:
             else:
                 st.plotly_chart(fig, config={"displayModeBar": False}, **STRETCH)
 
+# ---------------------------------------------------------
+# 7b. Stage 3 - project panel: socio-economic / verified market / buyer-group tabs
+# ---------------------------------------------------------
+def _num(v):
+    try:
+        if v is None or (isinstance(v, float) and pd.isna(v)):
+            return None
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def money(v) -> str:
+    n = _num(v)
+    return "—" if n is None else f"₪{int(round(n)):,}"
+
+
+def ltr(text: str) -> str:
+    """Isolate a number as left-to-right so a minus sign renders on its left ('-0.34', not '0.34-') inside RTL Hebrew text."""
+    return "\u2066" + text + "\u2069"
+
+
+def pct_txt(v, digits: int = 1, scale: float = 1.0) -> str:
+    n = _num(v)
+    if n is None:
+        return "—"
+    t = f"{n * scale:.{digits}f}%"
+    return ltr(t) if n < 0 else t
+
+
+def plain(v, digits: int = 2) -> str:
+    n = _num(v)
+    if n is None:
+        return "—"
+    t = f"{n:.{digits}f}"
+    return ltr(t) if n < 0 else t
+
+
+def kv(k: str, v: str) -> str:
+    """Key/value row; both sides are escaped here."""
+    return f'<div class="kv-row"><span class="k">{html.escape(k)}</span><span class="v">{html.escape(v)}</span></div>'
+
+
+def panel_card(title: str, rows: list, empty: str) -> None:
+    with st.container(border=True):
+        st.markdown(f'<div class="card-title">{html.escape(title)}</div>' + ("".join(rows) if rows else
+                    f'<div class="card-sub" style="margin-top:8px">{html.escape(empty)}</div>'), unsafe_allow_html=True)
+
+
+def cap(text: str) -> None:
+    """RTL, right-aligned caption (st.caption inherits LTR alignment inside the panel)."""
+    st.markdown('<div class="table-caption">' + html.escape(str(text)) + "</div>", unsafe_allow_html=True)
+
+
+def rtl_list(lines: list) -> None:
+    st.markdown('<ul style="direction:rtl;text-align:right;margin:6px 0 0 0;padding-right:22px;padding-left:0">'
+                + "".join(f"<li>{html.escape(l)}</li>" for l in lines) + "</ul>", unsafe_allow_html=True)
+
+
+def _chart_layout(fig, height: int = 340) -> None:
+    fig.update_layout(
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", font=dict(family=CHART_FONT, color=NAVY, size=13),
+        margin=dict(l=8, r=8, t=40, b=8), height=height, bargap=0.3,
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        hoverlabel=dict(bgcolor=NAVY, bordercolor=TEAL, font=dict(family=CHART_FONT, color="#FFFFFF", size=13)),
+    )
+
+
+AGE_CATS = ["0–14", "שאר הגילאים", "25–39", "65+"]  # only 0-14 / 25-39 / 65+ are stored; 'rest' = 15-24 and 40-64
+
+
+def _age_shares(row):
+    a, b, c = _num(row.get("share_0_14")), _num(row.get("share_25_39")), _num(row.get("share_65_plus"))
+    if None in (a, b, c):
+        return None
+    return [a * 100, max(0.0, 1 - a - b - c) * 100, b * 100, c * 100]
+
+
+def age_chart(nb_row: dict, city_row, nb_name: str):
+    s1 = _age_shares(nb_row)
+    if s1 is None:
+        return None
+    fig = go.Figure()
+    fig.add_bar(name=nb_name, x=AGE_CATS, y=[round(v, 1) for v in s1], marker_color=TEAL, text=[f"{v:.1f}%" for v in s1],
+                textposition="outside", cliponaxis=False, hovertemplate="%{x}: %{y:.1f}%<extra>" + nb_name + "</extra>")
+    s2 = _age_shares(city_row) if city_row else None
+    if s2 is not None:
+        fig.add_bar(name="כלל היישוב", x=AGE_CATS, y=[round(v, 1) for v in s2], marker_color="#94A3B8", text=[f"{v:.1f}%" for v in s2],
+                    textposition="outside", cliponaxis=False, hovertemplate="%{x}: %{y:.1f}%<extra>כלל היישוב</extra>")
+    _chart_layout(fig)
+    fig.update_xaxes(autorange="reversed", showgrid=False, tickfont=dict(color=NAVY, size=13))
+    fig.update_yaxes(visible=False, showgrid=False, range=[0, max(s1 + (s2 or [0])) * 1.25])
+    return fig
+
+
+BLOC_LABELS = {"utj": "יהדות התורה", "shas": 'ש"ס', "relzion": "הציונות הדתית", "likud": "הליכוד", "arab_parties": "מפלגות ערביות",
+               "secular_bloc": "מרכז-שמאל וישראל ביתנו"}
+
+
+def sector_chart(ind: dict):
+    vals = {k: _num(ind.get(k)) for k in BLOC_LABELS}
+    vals = {k: v for k, v in vals.items() if v is not None}
+    if not vals:
+        return None
+    items = [(BLOC_LABELS[k], v * 100) for k, v in vals.items()] + [("אחרים", max(0.0, 1 - sum(vals.values())) * 100)]
+    items.sort(key=lambda t: t[1])
+    xs, ys = [v for _, v in items], [l for l, _ in items]
+    fig = go.Figure(go.Bar(
+        x=xs, y=ys, orientation="h", marker=dict(color=xs, colorscale=[[0.0, "#99F6E4"], [1.0, TEAL_HOVER]], line=dict(width=0)),
+        text=[f"{v:.1f}%" for v in xs], textposition="outside", textfont=dict(color=NAVY, size=12), cliponaxis=False,
+        hovertemplate="<b>%{y}</b><br>%{x:.1f}% מהקולות הכשרים<extra></extra>",
+    ))
+    _chart_layout(fig)
+    fig.update_layout(margin=dict(l=8, r=8, t=8, b=8), bargap=0.35)
+    fig.update_xaxes(range=[max(xs) * 1.2, 0], visible=False, showgrid=False, zeroline=False)
+    fig.update_yaxes(side="right", showgrid=False, zeroline=False, ticks="", automargin=True, tickfont=dict(color=NAVY, size=13))
+    return fig
+
+
+def market_chart(nb_row: dict, city_row: dict):
+    series = [("האזור", nb_row, TEAL), ("כלל היישוב", city_row, "#94A3B8")]
+    vals = [_num(r.get(k)) for _, r, _ in series for k in ("avg_price_3r", "avg_price_4r", "listing_median_ppsqm")]
+    if all(v is None for v in vals):
+        return None
+    # RTL page: the prices subplot is the first thing to read -> it goes on the RIGHT (col 2); the per-sqm subplot on the left (col 1)
+    fig = make_subplots(rows=1, cols=2, column_widths=[0.38, 0.62], horizontal_spacing=0.08,
+                        subplot_titles=('חציון מחיר למ"ר מהיצע (₪)', "מחיר ממוצע לדירה (₪)"))
+    for name, r, color in series:
+        p3, p4, pm = (_num(r.get(k)) for k in ("avg_price_3r", "avg_price_4r", "listing_median_ppsqm"))
+        fig.add_trace(go.Bar(name=name, x=['חציון ₪/מ"ר'], y=[pm], marker_color=color, legendgroup=name, offsetgroup=name, showlegend=False,
+                             text=[money(pm) if pm else ""], textposition="outside", cliponaxis=False,
+                             hovertemplate="%{y:,.0f} ₪ למ״ר<extra>" + name + "</extra>"), row=1, col=1)
+        fig.add_trace(go.Bar(name=name, x=["3 חדרים", "4 חדרים"], y=[p3, p4], marker_color=color, legendgroup=name, offsetgroup=name,
+                             text=[money(p3) if p3 else "", money(p4) if p4 else ""], textposition="outside", cliponaxis=False,
+                             hovertemplate="%{x}: %{y:,.0f} ₪<extra>" + name + "</extra>"), row=1, col=2)
+    _chart_layout(fig, 380)
+    fig.update_layout(margin=dict(l=8, r=8, t=78, b=8), legend=dict(orientation="h", yanchor="bottom", y=1.16, xanchor="right", x=1))
+    fig.update_annotations(font=dict(family=CHART_FONT, color=NAVY, size=13))
+    fig.update_xaxes(autorange="reversed", showgrid=False, tickfont=dict(color=NAVY, size=13))
+    m1 = max([v for v in vals[0::3] + vals[1::3] if v] or [1])
+    m2 = max([v for v in vals[2::3] if v] or [1])
+    fig.update_yaxes(visible=False, showgrid=False, range=[0, m2 * 1.25], row=1, col=1)
+    fig.update_yaxes(visible=False, showgrid=False, range=[0, m1 * 1.25], row=1, col=2)
+    return fig
+
+
+def delta_lines(nb_row: dict, city_row: dict) -> list:
+    out = []
+    for label, key in (("מחיר ממוצע 3 חד'", "avg_price_3r"), ("מחיר ממוצע 4 חד'", "avg_price_4r"), ('חציון מחיר למ"ר מהיצע', "listing_median_ppsqm")):
+        a, b = _num(nb_row.get(key)), _num(city_row.get(key))
+        if a and b:
+            d = (a / b - 1) * 100
+            out.append(f"{label}: " + ("זהה לממוצע היישוב" if abs(d) < 0.5 else f"{abs(d):.0f}% {'מעל' if d > 0 else 'מתחת ל'}ממוצע היישוב"))
+    return out
+
+
+def audience_card(info: dict, nbm) -> None:
+    """Tab 1 card: target-audience profile (Knesset-25 ballot boxes -> stat area / neighborhood / locality) + Haredi sub-stream + vote chart.
+    Falls back to the older locality-level sector card when a project has no new profile."""
+    with st.container(border=True):
+        if info.get("profile"):
+            lvl = PROFILE_LEVEL_LABELS.get(info.get("level"), "האזור")
+            st.markdown('<div class="card-title">אוכלוסיית יעד: ' + html.escape(info["profile"]) + "</div>"
+                        f'<div class="card-sub">התפלגות ההצבעה ב{html.escape(lvl)} · בחירות לכנסת ה-25</div>', unsafe_allow_html=True)
+            if info.get("haredi_stream"):
+                st.markdown('<div style="margin:2px 0 6px 0"><span class="chip-tag">' + html.escape(info["haredi_stream"]) + "</span> "
+                            f'<span class="card-sub">{html.escape(STREAM_BASIS_LABELS.get(info.get("haredi_stream_basis"), ""))}</span></div>', unsafe_allow_html=True)
+            fig = sector_chart(info.get("shares") or {})
+            if fig is None:
+                st.info("אין נתוני הצבעה להצגה.")
+            else:
+                st.plotly_chart(fig, config={"displayModeBar": False}, **STRETCH)
+            bits = [f"{int(info['votes']):,} קולות כשרים" if info.get("votes") else "", f"{int(info['boxes'])} קלפיות" if info.get("boxes") else ""]
+            cap(" · ".join(b for b in bits if b) + f" · רמת הנתון: {lvl}")
+            if info.get("level") == "locality":
+                cap("אין נתוני קלפיות ברמת אזור סטטיסטי / שכונה: הפרופיל נקבע ברמת היישוב ואינו מבחין בין שכונות.")
+            cap("קלפי ממוקמת לפי מקום הקלפי ולא לפי מקום מגורי המצביעים: הפרופיל הוא הערכה סטטיסטית על האזור, לא נתון על דיירי הפרויקט.")
+            ev = info.get("evidence") or {}
+            if ev.get("sources") or ev.get("note") or ev.get("hints"):
+                with st.expander("מקורות וממצאים לזיהוי הזרם"):
+                    if ev.get("note"):
+                        cap(ev["note"])
+                    for u in ev.get("sources") or []:
+                        st.markdown(f"- [{html.escape(str(u))}]({html.escape(str(u), quote=True)})")
+                    if ev.get("hints"):
+                        cap("ממצאים מצוטטים (אינם קובעים לבדם את הזרם; התווית נשארת לפי הצבעה בקלפיות):")
+                        for h in ev["hints"]:
+                            st.markdown(f"- {html.escape(str(h.get('note', '')))} · [מקור]({html.escape(str(h.get('url', '')), quote=True)})")
+            return
+        prof = (nbm or {}).get("sector_profile")
+        ind = (nbm or {}).get("sector_indicators") if isinstance((nbm or {}).get("sector_indicators"), dict) else {}
+        st.markdown('<div class="card-title">פרופיל מגזרי: ' + html.escape(SECTOR_LABELS.get(prof, "לא זמין")) + "</div>"
+                    '<div class="card-sub">התפלגות ההצבעה ביישוב · בחירות לכנסת ה-25</div>', unsafe_allow_html=True)
+        fig = sector_chart(ind) if ind else None
+        if fig is None:
+            st.info("אין נתוני הצבעה ליישוב זה.")
+        else:
+            st.plotly_chart(fig, config={"displayModeBar": False}, **STRETCH)
+        cap("הפרופיל נקבע ברמת היישוב (אין פרופיל קלפיות לפרויקט זה).")
+
+
+def render_project_panel(row) -> None:
+    city, nb_raw = row["city"], row.get("neighborhood_raw", "") or ""
+    nbm, kind = metrics_for(city, nb_raw)
+    city_row = NM.get((city, TOWN_LABEL))
+    cbs = row.get("cbs_stat_area") if isinstance(row.get("cbs_stat_area"), dict) else {}
+    own = kind == "neighborhood"  # the metrics row is the project's own neighborhood (vs town / city-level fallback)
+
+    if not NM:
+        badge = '<span class="badge warn">טבלת neighborhood_metrics אינה זמינה</span>'
+    elif kind == "neighborhood":
+        badge = ('<span class="badge ok">מדדי שכונה · אזור סטטיסטי</span>' if nbm.get("cbs_level") == "stat_area"
+                 else '<span class="badge warn">אשכול ברמת יישוב (אין התאמה לאזור סטטיסטי)</span>')
+    elif kind == "town":
+        badge = '<span class="badge grey">יישוב ללא חלוקת שכונות רשמית · נתוני יישוב</span>'
+    elif kind == "city_fallback":
+        badge = '<span class="badge warn">אין נתוני שכונה · מוצגים נתוני היישוב</span>'
+    else:
+        badge = '<span class="badge warn">אין נתוני אזור</span>'
+    sub = " · ".join(p for p in (
+        dev_name(row["developer_name"]), row["city"] or "—", f'שכונה: {row["neighborhood"] or "—"}',
+        f'אזור סטטיסטי: {cbs.get("stat_area_code") or "—"}') if p)
+    _is_fav = bool(row.get("is_favorite"))
+    c_head, c_fav = st.columns([5, 1.4], **VBOTTOM)
+    with c_head:
+        st.markdown(
+            '<div class="panel-head"><div class="ph-title">' + ("❤️ " if _is_fav else "") + html.escape(row["project_name"] or "פרויקט ללא שם") + "</div>"
+            '<div class="ph-sub">' + html.escape(sub) + "</div>"
+            '<div style="margin-top:8px">' + badge + "</div></div>", unsafe_allow_html=True)
+    with c_fav:
+        if st.button("💔 הסר ממועדפים" if _is_fav else "❤️ הוסף למועדפים", type="secondary" if _is_fav else "primary",
+                     key="fav_hero_toggle", **STRETCH):
+            toggle_favorite(row.name, row["id"], _is_fav)
+    if NM_ERROR and not NM:
+        st.warning("לא ניתן לטעון את נתוני האזור: " + NM_ERROR)
+
+    t_socio, t_market, t_buyer, t_transit = st.tabs([
+        "🏙️ פרופיל סוציו-אקונומי ודמוגרפיה", "💹 נתוני שוק ותשואה מאומתים", "🤝 אותות קבוצת רוכשים ופרויקט",
+        '🚇 תחבורה עתירת נוסעים (רק"ל ומטרו)'])
+
+    # ---------- tab 4: LRT + Metro proximity (raw metres in the DB; > 5 km shown as "not relevant"; outside Gush Dan -> n/a message)
+    with t_transit:
+        render_transit_panel(row, in_scope=transit_in_scope(city))
+
+    # ---------- tab 1: socio-economic & demographics
+    with t_socio:
+        if nbm is None:
+            st.info("אין נתונים סוציו-אקונומיים עבור העיר / השכונה של פרויקט זה.")
+        else:
+            lvl = "אזור סטטיסטי (למ״ס 2021)" if nbm.get("cbs_level") == "stat_area" else "ברמת היישוב (למ״ס 2021)"
+            rng = ""
+            if nbm.get("cbs_min_cluster") is not None and nbm.get("cbs_max_cluster") is not None:
+                lo_c, hi_c = int(nbm["cbs_min_cluster"]), int(nbm["cbs_max_cluster"])
+                rng = (f" כל האזורים הסטטיסטיים בשכונה נמצאים באשכול {lo_c}." if lo_c == hi_c
+                       else f" האשכולות בשכונה נעים בין {lo_c} ל-{hi_c}.")
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("אשכול חברתי-כלכלי (מתוך 10)", "—" if nbm.get("cbs_cluster") is None else f"{int(nbm['cbs_cluster'])}",
+                      help=f"סולם 1 עד 10 (1 הוא הנמוך ביותר ו-10 הוא הגבוה ביותר). רמת הנתון: {lvl}.{rng}")
+            k2.metric("מדד חברתי-כלכלי", plain(nbm.get("cbs_index")), help="ערך רציף של הלמ״ס. ערך חיובי מציין רמה גבוהה מהממוצע הארצי, וערך שלילי מציין רמה נמוכה ממנו.")
+            own_cluster = cbs.get("cbs_cluster")
+            k3.metric("אשכול האזור הסטטיסטי של הפרויקט", "—" if own_cluster is None else f"{int(own_cluster)}",
+                      help="האזור הסטטיסטי המדויק לפי מיקום הפרויקט." + (f" מדד האזור: {plain(cbs.get('cbs_index'))}." if cbs.get("cbs_index") is not None else ""))
+            k4.metric("שיעור ילדים (גיל 0–14)", pct_txt(nbm.get("share_0_14"), 1, 100))
+            k5, k6, k7, k8 = st.columns(4)
+            k5.metric("גיל חציוני (הערכה)", plain(nbm.get("median_age_est"), 1))
+            k6.metric("בני 25–39", pct_txt(nbm.get("share_25_39"), 1, 100))
+            k7.metric("בני 65 ומעלה", pct_txt(nbm.get("share_65_plus"), 1, 100))
+            pop = _num(nbm.get("pop_est"))
+            k8.metric("אוכלוסייה באזור הנבדק", "—" if pop is None else f"{int(pop):,}",
+                      help="אוכלוסיית האזורים הסטטיסטיים שנכללו בחישוב" if nbm.get("demo_level") == "stat_area" else "אוכלוסיית היישוב")
+            if nbm.get("demo_level") == "locality":
+                cap("הנתונים הדמוגרפיים ברמת היישוב (לא נמצא אזור סטטיסטי תואם).")
+            if str(cbs.get("coord_precision")) == "street":
+                cap("מיקום הפרויקט נקבע ברמת רחוב, ולכן האזור הסטטיסטי שלו עשוי להיות סמוך בלבד.")
+            if city_row:
+                auth = [("גיל חציוני", plain(city_row.get("auth_median_age"), 0)),
+                        ("משפחות עם 4+ ילדים", pct_txt(city_row.get("auth_families_4plus_children_pct"))),
+                        ("בעלי תואר אקדמי", pct_txt(city_row.get("auth_academic_degree_pct"))),
+                        ("הכנסה חודשית לנפש", money(city_row.get("auth_income_per_capita")))]
+                auth = [f"{k}: {v}" for k, v in auth if v != "—"]
+                if auth:
+                    cap(f"ביישוב {city}: " + " · ".join(auth))
+
+            ch1, ch2 = st.columns(2)
+            with ch1:
+                with st.container(border=True):
+                    st.markdown('<div class="card-title">מבנה גילאים</div><div class="card-sub">'
+                                + ("השוואה בין האזור לכלל היישוב" if own and city_row else "נתוני היישוב") + "</div>", unsafe_allow_html=True)
+                    fig = age_chart(nbm, city_row if own else None, row["neighborhood"] or "האזור")
+                    if fig is None:
+                        st.info("אין נתוני גילאים לאזור זה.")
+                    else:
+                        st.plotly_chart(fig, config={"displayModeBar": False}, **STRETCH)
+                        cap("'שאר הגילאים' = בני 15–24 ו-40–64 (נשמרים רק חלקי 0–14, 25–39 ו-65+).")
+            with ch2:
+                audience_card(row.get("aud_profile_info") if isinstance(row.get("aud_profile_info"), dict) else {}, nbm)
+
+    # ---------- tab 2: verified market & yield  (ONLY the UI-ready columns; internal_* columns are removed at load time)
+    with t_market:
+        if nbm is None:
+            st.info("אין נתוני שוק עבור העיר / השכונה של פרויקט זה.")
+        else:
+            m1, m2, m3, m4, m5 = st.columns(5)
+            m1.metric("מחיר ממוצע 3 חד'", money(nbm.get("avg_price_3r")))
+            m2.metric("מחיר ממוצע 4 חד'", money(nbm.get("avg_price_4r")))
+            m3.metric("שכירות ממוצעת 3 חד'", money(nbm.get("avg_rent_3r")))
+            m4.metric("תשואת שכירות", pct_txt(nbm.get("rental_yield"), 2))
+            ln = nbm.get("listing_n")
+            m5.metric('חציון מחיר למ"ר (היצע)', money(nbm.get("listing_median_ppsqm")),
+                      help=f"חציון מחיר למ״ר של פרויקטים במאגר שלנו באזור (מבוסס על {int(ln)} פרויקטים)" if ln else "אין פרויקטים עם מחיר למ״ר באזור")
+            if not own:
+                cap("הערכים הם של היישוב כולו: אין התאמה לשכונת הפרויקט.")
+            src = []
+            if nbm.get("market_source"):
+                src.append(f"מקור מחירים ושכירות: nadlan.gov.il · נכון ל-{nbm.get('market_as_of') or '—'}")
+            if own and nbm.get("nadlan_match_type") in ("alias", "prefix") and nbm.get("nadlan_title"):
+                src.append(f"האזור הותאם לשכונה \"{nbm['nadlan_title']}\" ב-nadlan ({'לפי כינוי' if nbm['nadlan_match_type'] == 'alias' else 'לפי שם חלקי'}) — ייתכן שהוא רחב מהשכונה עצמה")
+            elif own and nbm.get("nadlan_match_type") == "none":
+                src.append("לא נמצאה שכונה תואמת ב-nadlan: מחירי השכונה אינם זמינים, ומוצג רק חציון ההיצע שלנו")
+            for s in src:
+                cap(s)
+            with st.container(border=True):
+                st.markdown('<div class="card-title">השוואה לממוצע היישוב</div><div class="card-sub">מחירים מאומתים (nadlan) וחציון מחיר למ״ר מההיצע</div>',
+                            unsafe_allow_html=True)
+                if own and city_row:
+                    fig = market_chart(nbm, city_row)
+                    if fig is None:
+                        st.info("אין נתוני מחיר להשוואה.")
+                    else:
+                        st.plotly_chart(fig, config={"displayModeBar": False}, **STRETCH)
+                        rtl_list(delta_lines(nbm, city_row))
+                else:
+                    st.info("ההשוואה לממוצע היישוב זמינה כאשר קיימים נתוני שכונה.")
+
+    # ---------- tab 3: buyer-group & deal signals
+    with t_buyer:
+        aud = signal_block(row["raw_data"], "audience_signals")
+        deal = row.get("deal_signals") if isinstance(row.get("deal_signals"), dict) else {}
+        tags = row.get("aud_tags") or []
+        st.markdown('<div class="card-title" style="font-size:1.15rem;margin:6px 0 8px 0">מידע רלוונטי נוסף ומאפייני פרויקט</div>', unsafe_allow_html=True)
+        if not aud.get("text_available"):
+            st.info("אין טקסט שיווקי זמין לפרויקט זה: מוצגים רק מאפיינים מבניים ומהשם. היעדר מאפיין אינו אומר שהוא לא קיים.")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            feat = row.get("project_features") if isinstance(row.get("project_features"), dict) else {}
+            rows_f = []
+            sz = feat.get("size") or {}
+            if sz.get("units"):
+                rows_f.append(kv("גודל פרויקט", f"{sz['units']} יח״ד · {SIZE_LABELS.get(sz.get('class'), '')}"))
+            pt = feat.get("project_type") or {}
+            kinds = [lbl for k, lbl in (("urban_renewal", "התחדשות עירונית (פינוי בינוי / תמ״א)"), ("price_for_resident", "מחיר למשתכן"),
+                                        ("tower", "מגדל"), ("villas_cottages", "וילות / קוטג׳ים")) if pt.get(k)]
+            if pt.get("plot_or_complex"):
+                kinds.append("ידוע כ" + pt["plot_or_complex"])
+            if kinds:
+                rows_f.append(kv("סוג פרויקט", " · ".join(kinds)))
+            if (feat.get("stage") or {}).get("value"):
+                rows_f.append(kv("שלב", STAGE_LABELS.get(feat["stage"]["value"], feat["stage"]["value"])))
+            if (feat.get("plan_status") or {}).get("value"):
+                rows_f.append(kv("סטטוס תכנוני", str(feat["plan_status"]["value"])))
+            bld = feat.get("building") or {}
+            if bld.get("floors_max") is not None:
+                fl = f"{bld['floors_max']} קומות" if bld.get("floors_min") in (None, bld["floors_max"]) else f"{bld['floors_min']} עד {bld['floors_max']} קומות"
+                rows_f.append(kv("קומות", fl + (f" · {bld['buildings']} בניינים" if bld.get("buildings") else "")))
+            apt = feat.get("apartments") or {}
+            if apt.get("rooms_max") is not None:
+                rr = f"{apt['rooms_max']:g} חדרים" if apt.get("rooms_min") in (None, apt["rooms_max"]) else f"{apt['rooms_min']:g} עד {apt['rooms_max']:g} חדרים"
+                rows_f.append(kv("דירות", rr + (f" · {apt['sqm_min']} עד {apt['sqm_max']} מ״ר" if apt.get("sqm_min") else "")))
+            promo = [PROMO_LABELS[k] for k in (feat.get("promotion") or {}) if k in PROMO_LABELS]
+            if promo:
+                rows_f.append(kv("שיווק", " · ".join(promo)))
+            chips = "".join(f'<span class="chip-tag">{html.escape(tag_label(t))}</span>' for t in tags)
+            chips += "".join(f'<span class="chip-tag" style="background:#F1F5F9;border-color:#CBD5E1;color:#334155 !important">{html.escape(AMENITY_LABELS.get(a, a))}</span>'
+                             for a in (feat.get("amenities") or []))
+            with st.container(border=True):
+                st.markdown('<div class="card-title">מאפייני פרויקט</div>' + "".join(rows_f)
+                            + (f"<div style='margin-top:8px'>{chips}</div>" if chips else "")
+                            + ('<div class="card-sub" style="margin-top:8px">אין מאפיינים נוספים בנתונים הזמינים.</div>' if not rows_f and not chips else ""),
+                            unsafe_allow_html=True)
+        with c2:
+            fin = []
+            if deal.get("payment_split"):
+                fin.append(kv("תנאי תשלום", f"{deal['payment_split']} (מקדמה {deal.get('upfront_pct', '—')}%)"))
+            elif deal.get("installments"):
+                fin.append(kv("תנאי תשלום", "גמישים / פריסת תשלומים"))
+            for key, label in (("no_index_linkage", "ללא הצמדה למדד"), ("financing_benefit", "הטבת מימון"), ("contractor_loan", "הלוואת קבלן"),
+                               ("balance_near_delivery", "יתרה בסמוך לאכלוס")):
+                if deal.get(key):
+                    fin.append(kv(label, "כן"))
+            if deal.get("signing_pct") and not deal.get("payment_split"):
+                fin.append(kv("מקדמה בחתימת חוזה", f"{deal['signing_pct']}%"))
+            if isinstance(deal.get("equity_required_nis"), (int, float)):
+                fin.append(kv("הון עצמי נדרש", money(deal["equity_required_nis"])))
+            panel_card("תנאי עסקה ומימון", fin, "לא נמצאו תנאי מימון בטקסט הזמין.")
+        with c3:
+            inv = []
+            dl = delivery_label(deal)
+            if dl:
+                src_lbl = {"maya": "מאיה", "madlan_text": "מדלן"}.get(deal.get("delivery_source"), "")
+                inv.append(kv("אכלוס צפוי", dl + (f" · {src_lbl}" if src_lbl else "")))
+                inv.append(kv("אופק אכלוס", DELIVERY_HORIZON_LABELS.get(deal.get("delivery_horizon"), "—")))
+                inv.append(kv("בחלון ~3 שנים", "כן" if deal.get("in_3y_window") else "לא"))
+            if deal.get("remaining_units") is not None:
+                if deal.get("total_units") is not None:
+                    inv.append(kv("יח״ד: סה״כ / נמכרו", f"{deal['total_units']} / {deal.get('sold_units', '—')}"))
+                inv.append(kv("יח״ד שנותרו למכירה", str(int(deal["remaining_units"]))))
+            if deal.get("sales_rate_pct") is not None:
+                inv.append(kv("קצב מכירות (מאיה)", f"{deal['sales_rate_pct']}%"))
+            if deal.get("construction_progress_pct") is not None:
+                inv.append(kv("התקדמות בנייה (מאיה)", f"{deal['construction_progress_pct']}%"))
+            if deal.get("maya_status"):
+                inv.append(kv("סטטוס פרויקט (מאיה)", MAYA_STATUS_LABELS.get(deal["maya_status"], str(deal["maya_status"]))))
+            panel_card("אכלוס ומלאי", inv, "אין נתוני אכלוס או מלאי לפרויקט זה.")
+        cbs_rows = []
+        if cbs.get("stat_area_code"):
+            cbs_rows.append(kv("אזור סטטיסטי (למ״ס 2021)", str(cbs["stat_area_code"])))
+            cbs_rows.append(kv("אשכול / מדד האזור", f"{cbs.get('cbs_cluster') if cbs.get('cbs_cluster') is not None else '—'} / {plain(cbs.get('cbs_index'))}"))
+            cbs_rows.append(kv("דיוק מיקום", COORD_PRECISION_LABELS.get(cbs.get("coord_precision"), "מקור המיקום: " + COORD_SOURCE_LABELS.get(cbs.get("coord_source"), str(cbs.get("coord_source") or "—")))
+                               + (" · " + COORD_SOURCE_LABELS.get(cbs.get("coord_source"), "") if cbs.get("coord_precision") else "")))
+            if cbs.get("note"):
+                cbs_rows.append(kv("הערה", "אין מדד למ״ס לאזור סטטיסטי זה"))
+        if nbm is not None and own and nbm.get("cbs_cluster") is not None:
+            cbs_rows.append(kv("אשכול השכונה (חציון)", str(int(nbm["cbs_cluster"]))))
+        if nbm is not None and nbm.get("sector_profile"):
+            cbs_rows.append(kv("פרופיל מגזרי של האזור", SECTOR_LABELS.get(nbm["sector_profile"], "—")))
+        panel_card("מיקום סוציו-אקונומי של הפרויקט", cbs_rows, "הפרויקט לא שויך לאזור סטטיסטי (אין קואורדינטות מדויקות).")
+        quotes = {**(deal.get("snippets") or {}), **({"payment_split": deal["payment_split_snippet"]} if deal.get("payment_split_snippet") else {}),
+                  **{f"תגית: {tag_label(k)}": v for k, v in (aud.get("matched") or {}).items()}}
+        if quotes:
+            with st.expander("ציטוטי מקור מהטקסט השיווקי"):
+                for k, v in quotes.items():
+                    cap(f"{k}: …{str(v).strip()}…")
+
+
 def render_dashboard(data: pd.DataFrame) -> None:
     total_all = len(df_raw)
+    if st.session_state.get("_fav_toast"):
+        st.toast(st.session_state.pop("_fav_toast"))
 
     st.markdown(
         '<div class="hero">'
@@ -959,6 +1781,8 @@ def render_dashboard(data: pd.DataFrame) -> None:
             data = data.assign(_k=key).sort_values(["_k", "id"], ascending=[ascending, True]).drop(columns="_k")
         else:
             data = data.sort_values([sort_col, "id"], ascending=[ascending, True], na_position="last")
+        # favorites pinned to the top (stable: the chosen sort is preserved inside each group)
+        data = pd.concat([data[data["is_favorite"]], data[~data["is_favorite"]]])
 
         export_df = build_export(data)
         with c_csv:
@@ -972,8 +1796,10 @@ def render_dashboard(data: pd.DataFrame) -> None:
             else:
                 st.caption("ייצוא Excel דורש התקנת openpyxl")
 
+        panel_in_exp = fav_only   # editable grids have no row selection -> the 4-tab panel opens inside the detail selector instead
         if view == "טבלה":
             table = pd.DataFrame({
+                "❤️": data["is_favorite"].map({True: "❤️", False: ""}),
                 "שם פרויקט": data["project_name"],
                 "יזם": data["developer_name"].map(dev_name),
                 "עיר": data["city"],
@@ -991,9 +1817,8 @@ def render_dashboard(data: pd.DataFrame) -> None:
                 "מאוחד": data["is_merged"].map({True: "מאוחד", False: ""}),
                 "מקור נתונים": data["source_label"],
             })
-            st.dataframe(
-                table,
-                column_config={
+            col_cfg = {
+                    "❤️": st.column_config.TextColumn("❤️ אהבתי", width=col_width(70, "small"), **ALIGN_RIGHT),
                     "שם פרויקט": st.column_config.TextColumn("שם פרויקט", width=col_width(210, "large"), **ALIGN_RIGHT),
                     "יזם": st.column_config.TextColumn("יזם", width=col_width(170, "medium"), **ALIGN_RIGHT),
                     "עיר": st.column_config.TextColumn("עיר", width=col_width(110, "small"), **ALIGN_RIGHT),
@@ -1011,15 +1836,135 @@ def render_dashboard(data: pd.DataFrame) -> None:
                     "כתובת אימייל": st.column_config.TextColumn("כתובת אימייל", width=col_width(190, "medium"), **ALIGN_RIGHT),
                     "מאוחד": st.column_config.TextColumn("מאוחד", width=col_width(80, "small"), **ALIGN_RIGHT),
                     "מקור נתונים": st.column_config.TextColumn("מקור נתונים", width=col_width(150, "medium"), **ALIGN_RIGHT),
-                },
-                hide_index=True,
-                height=int(max(140, min(620, 40 + len(table) * 35))),
-                **STRETCH,
-            )
-            st.markdown(
-                '<div class="table-caption">' + f"מוצגים {len(table):,} פרויקטים · לחיצה על כותרת עמודה ממיינת" + "</div>",
-                unsafe_allow_html=True,
-            )
+            }
+            tbl_height = int(max(140, min(620, 40 + len(table) * 35)))
+            tbl_key = f"projects_table_{st.session_state.get('_tbl_ver', 0)}"   # key bumps after a like/unlike -> selection resets (rows re-pin)
+            direct_mode = False
+
+            # label of the currently selected row (selection state of the previous interaction is readable before the widget renders)
+            cur_label = None
+            if not fav_only:
+                try:
+                    _rows = list(st.session_state[tbl_key].selection.rows)
+                except Exception:  # noqa: BLE001
+                    _rows = []
+                if _rows and 0 <= _rows[0] < len(data):
+                    cur_label = data.index[_rows[0]]
+                    st.session_state.pop("_sel_label", None)
+                elif st.session_state.get("_sel_label") in set(data.index):
+                    cur_label = st.session_state["_sel_label"]
+
+                # ---- action bar right above the table
+                c_a, c_b, c_c = st.columns([4, 3, 2], **VBOTTOM)
+                with c_b:
+                    direct_mode = st.toggle('☑️ מצב סימון "אהבתי" ישירות בטבלה', key="opt_direct_mark")
+                if direct_mode:
+                    panel_in_exp = True
+                    with c_a:
+                        st.caption('סמן / בטל סימון בעמודה ❤️ ולחץ ״שמור סימוני אהבתי״ · לפתיחת הפאנל המלא בחר פרויקט ב״פרטי פרויקט״ למטה')
+                elif cur_label is not None:
+                    _cf = bool(data.at[cur_label, "is_favorite"])
+                    _nm = data.at[cur_label, "project_name"] or "ללא שם"
+                    with c_a:
+                        if st.button((f'💔 הסר מ"אהבתי": {_nm}' if _cf else f'❤️ סמן "אהבתי" לפרויקט הנבחר: {_nm}'),
+                                     key="fav_bar_toggle", type="secondary" if _cf else "primary", **STRETCH):
+                            toggle_favorite(cur_label, data.at[cur_label, "id"], _cf)
+                else:
+                    with c_a:
+                        st.caption('לחץ על שורה בטבלה כדי לסמן אותה "אהבתי" מכאן')
+
+            if fav_only:
+                # editable grid: base columns read-only, ❤️ checkbox + 7 deal-term text columns editable
+                ed = table.drop(columns=["❤️"]).copy()
+                ed.insert(0, "❤️ אהבתי", True)
+                for dbc, label in FAV_FIELDS.items():
+                    _vals = [(FAVS.get(str(i)) or {}).get(dbc) for i in data["id"]]
+                    ed[label] = [fav_bool(v) for v in _vals] if dbc in FAV_BOOL else [fav_choice(v, FAV_CHOICES[dbc]) for v in _vals]
+                ed.index = data.index
+                cfg = {k: v for k, v in col_cfg.items() if k != "❤️"}
+                cfg["❤️ אהבתי"] = st.column_config.CheckboxColumn("❤️ אהבתי", width=col_width(80, "small"), default=True)
+                for dbc, label in FAV_FIELDS.items():
+                    if dbc in FAV_BOOL:
+                        cfg[label] = st.column_config.CheckboxColumn(label, default=False, width=col_width(110, "small"))
+                    else:
+                        cfg[label] = st.column_config.SelectboxColumn(label, options=FAV_CHOICES[dbc], default="", width=col_width(130, "small"))
+                ed_ver = st.session_state.get("_fav_ed_ver", 0)
+                st.button("💾 שמור שינויים", type="primary", key="fav_save_top")   # value read below, after the editor returns its edits
+                edited = st.data_editor(
+                    ed, key=f"fav_editor_{ed_ver}", column_config=cfg, hide_index=True, height=tbl_height,
+                    disabled=[c for c in ed.columns if c != "❤️ אהבתי" and c not in FAV_FIELDS.values()], **STRETCH)
+                save_clicked = st.session_state.get("fav_save_top") or st.button("💾 שמור שינויים", type="primary", key="fav_save_bottom")
+                if save_clicked:
+                    inv = {v: k for k, v in FAV_FIELDS.items()}
+                    edits = []
+                    for idx, r in edited.iterrows():
+                        e = {"project_id": data.at[idx, "id"], "is_favorite": bool(r["❤️ אהבתי"])}
+                        e.update({inv[l]: r[l] for l in inv})
+                        _old = FAVS.get(str(data.at[idx, "id"])) or {}
+                        for k in FAV_CHOICES:   # unexpected legacy DB value (not in the dropdown): keep it unless the user picked something
+                            _lv = str(_old.get(k) or "").strip()
+                            if _lv and _lv not in FAV_CHOICES[k]:
+                                e["_keep_" + k] = _lv
+                        edits.append(e)
+                    try:
+                        save_favorite_edits(edits)
+                    except Exception as exc:  # noqa: BLE001
+                        st.error(f"שמירת השינויים נכשלה: {exc}")
+                    else:
+                        st.session_state["_fav_ed_ver"] = ed_ver + 1   # fresh editor state, values re-read from the DB
+                        st.session_state["_fav_flash"] = "השינויים נשמרו בהצלחה"
+                        st.toast("✅ השינויים נשמרו בהצלחה")
+                        st.rerun()
+                if st.session_state.get("_fav_flash"):
+                    st.success(st.session_state.pop("_fav_flash"))
+                st.markdown(
+                    '<div class="table-caption">' + f"מוצגים {len(ed):,} פרויקטים מועדפים · ערוך תאים ולחץ ״שמור שינויים״ · הסרת ❤️ ושמירה מוציאה את הפרויקט מהמועדפים אך שומרת את תנאי העסקה שלו (חיבור מחדש ישחזר אותם) · לפתיחת הפאנל המלא בחר פרויקט ב״פרטי פרויקט״ למטה" + "</div>",
+                    unsafe_allow_html=True)
+            elif direct_mode:
+                dm = table.copy()
+                dm["❤️"] = data["is_favorite"].astype(bool)
+                dm.index = data.index
+                dcfg = dict(col_cfg)
+                dcfg["❤️"] = st.column_config.CheckboxColumn("❤️ אהבתי", width=col_width(80, "small"))
+                d_ver = st.session_state.get("_direct_ver", 0)
+                with c_c:
+                    direct_save = st.button("💾 שמור סימוני אהבתי", type="primary", key="direct_save", **STRETCH)
+                d_edited = st.data_editor(
+                    dm, key=f"direct_editor_{d_ver}", column_config=dcfg, hide_index=True, height=tbl_height,
+                    disabled=[c for c in dm.columns if c != "❤️"], **STRETCH)
+                if direct_save:
+                    likes = [data.at[i, "id"] for i in d_edited.index if bool(d_edited.at[i, "❤️"]) and not bool(data.at[i, "is_favorite"])]
+                    unlikes = [data.at[i, "id"] for i in d_edited.index if not bool(d_edited.at[i, "❤️"]) and bool(data.at[i, "is_favorite"])]
+                    if not likes and not unlikes:
+                        st.info("אין שינויים בסימוני ❤️ לשמירה")
+                    else:
+                        try:
+                            set_favorite_flags(likes, unlikes)
+                        except Exception as exc:  # noqa: BLE001
+                            st.error(f"שמירת הסימונים נכשלה: {exc}")
+                        else:
+                            st.session_state["_direct_ver"] = d_ver + 1
+                            st.session_state["_fav_toast"] = f"הסימונים נשמרו: {len(likes)} נוספו, {len(unlikes)} הוסרו"
+                            st.rerun()
+            else:
+                table_event = st.dataframe(
+                    table, key=tbl_key, on_select="rerun", selection_mode="single-row",
+                    column_config=col_cfg, hide_index=True, height=tbl_height, **STRETCH)
+                st.markdown(
+                    '<div class="table-caption">' + f"מוצגים {len(table):,} פרויקטים · לחיצה על כותרת עמודה ממיינת · לחיצה על שורה פותחת פאנל סוציו-אקונומי, שוק ותחבורה" + "</div>",
+                    unsafe_allow_html=True,
+                )
+            if fav_only or direct_mode:
+                pass  # data_editor has no row selection: the full panel is opened from the "🔍 פרטי פרויקט" selector below
+            elif cur_label is not None:
+                if st.session_state.get("_last_table_pick") != cur_label:   # only when the click changed -> the user can still pick manually
+                    st.session_state["_last_table_pick"] = cur_label
+                    if cur_label in set(data.index[:2000]):
+                        st.session_state["opt_detail"] = cur_label           # set BEFORE the selectbox below is created in this run
+                render_project_panel(data.loc[cur_label])
+            else:
+                st.session_state["_last_table_pick"] = None
+                st.info("לחץ על שורת פרויקט בטבלה כדי לפתוח את הפאנל הסוציו-אקונומי ונתוני השוק של האזור")
         else:
             pages = max(1, -(-len(data) // CARDS_PER_PAGE))
             if pages > 1:
@@ -1037,12 +1982,17 @@ def render_dashboard(data: pd.DataFrame) -> None:
 
         # detail view
         st.markdown("<div style='height: 10px'></div>", unsafe_allow_html=True)
-        with st.expander("🔍 פרטי פרויקט", expanded=False):
+        with st.expander("🔍 פרטי פרויקט", expanded=panel_in_exp):
             options = list(data.index[:2000])
             labels = {
-                i: f"{data.at[i, 'project_name'] or 'ללא שם'} — {data.at[i, 'city'] or '—'}" for i in options
+                i: ("❤️ " if data.at[i, "is_favorite"] else "") + f"{data.at[i, 'project_name'] or 'ללא שם'} — {data.at[i, 'city'] or '—'}"
+                for i in options
             }
+            if st.session_state.get("opt_detail") not in options:
+                st.session_state.pop("opt_detail", None)   # stale pick (e.g. just un-liked in favorites-only mode)
             pick = st.selectbox("בחר פרויקט להצגה", options, format_func=lambda i: labels[i], key="opt_detail")
+            if st.session_state.get("_fav_error"):
+                st.warning("טבלת project_favorites אינה זמינה: " + st.session_state["_fav_error"])
             if pick is not None:
                 st.markdown(detail_html(data.loc[pick]), unsafe_allow_html=True)
             sd = sold_deals_info(data.loc[pick])
@@ -1068,6 +2018,8 @@ def render_dashboard(data: pd.DataFrame) -> None:
                 )
             elif sd:
                 st.caption("נבדקו עסקאות באזור – לא נמצאו עסקאות מאומתות בכתובת הפרויקט.")
+            if panel_in_exp and pick is not None:
+                render_project_panel(data.loc[pick])   # the 4 analysis tabs (no row selection in the editable grid)
 
     _settings()
 

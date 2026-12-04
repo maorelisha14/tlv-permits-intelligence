@@ -14,6 +14,7 @@ from supabase import create_client
 
 from nb_display import normalize_neighborhood_column
 from tlv_linker import address_key as tlv_address_key
+from transit_ui import TRANSIT_COLUMNS, render_transit_panel
 from utils import (clean_street_address, dev_contact_index, dev_name_index, developer_contact_links, grid_whatsapp_value,
                    resolve_dev_contact, resolve_dev_display_name)
 
@@ -402,6 +403,9 @@ EXPECTED_COLUMNS = {
     "plan_number": "",
     "source_url": None,
     "developer_id": None,
+    # LRT + Metro proximity (enrich_transit.py): shown in the row-click panel only, never as table columns.
+    # Missing columns degrade to empty instead of crashing.
+    **TRANSIT_COLUMNS,
 }
 
 
@@ -1040,8 +1044,9 @@ def render_dashboard(df: pd.DataFrame) -> None:
                     "Madlan": st.column_config.LinkColumn("Madlan", display_text="Madlan 🔗", width=col_width(85, "small"), **ALIGN_RIGHT),
             }
             grid_kwargs = {"row_height": 34} if compact and _ST_VERSION >= (1, 50) else {}
-            st.dataframe(
+            table_event = st.dataframe(
                 display_df,
+                key="permits_table", on_select="rerun", selection_mode="single-row",
                 column_config={k: v for k, v in all_config.items() if k in display_df.columns},
                 hide_index=True,
                 height=int(max(140, min(560 if not compact else 420, 40 + len(display_df) * (34 if compact else 35)))),
@@ -1050,10 +1055,32 @@ def render_dashboard(df: pd.DataFrame) -> None:
             )
             st.markdown(
                 '<div class="table-caption" style="text-align:right; direction:rtl;">'
-                + f"מוצגות {len(display_df):,} החלטות · לחיצה על כותרת עמודה ממיינת"
+                + f"מוצגות {len(display_df):,} החלטות · לחיצה על כותרת עמודה ממיינת · לחיצה על שורה מציגה קרבה לרק״ל ולמטרו"
                 + "</div>",
                 unsafe_allow_html=True,
             )
+
+            # --- row click -> LRT (active / future) + Metro proximity panel.
+            # Selection rows are POSITIONS in the dataframe that was passed in (display_df, already sorted).
+            try:
+                _sel = list(table_event.selection.rows)
+            except Exception:  # noqa: BLE001
+                _sel = []
+            if _sel and 0 <= _sel[0] < len(display_df):
+                _row = data.loc[[display_df.index[_sel[0]]]].iloc[0]
+                _addr = clean_street_address(_row["address"]) or "כתובת לא צוינה"
+                _meta = " · ".join(str(x) for x in (_row["neighborhood"], _row["developer_name"], _row["decision_status"]) if x and str(x) != "לא צוין")
+                st.markdown(
+                    '<div style="background:#FFFFFF;border:1px solid #E2E8F0;border-right:6px solid #2563EB;border-radius:16px;'
+                    'padding:14px 22px;margin:14px 0 12px 0;direction:rtl;text-align:right">'
+                    '<div style="color:#0F172A;font-size:1.25rem;font-weight:800">🚇 קרבה לתחבורה עתירת נוסעים · '
+                    + html.escape(str(_addr)) + "</div>"
+                    '<div style="color:#475569;font-size:0.9rem;margin-top:4px">' + html.escape(_meta) + "</div></div>",
+                    unsafe_allow_html=True,
+                )
+                render_transit_panel(_row, in_scope=True)
+            else:
+                st.info("לחץ על שורת החלטה בטבלה כדי להציג את הקרבה שלה לרק״ל (פעילה ועתידית) ולמטרו")
 
     with tab_analytics:
         if data.empty:

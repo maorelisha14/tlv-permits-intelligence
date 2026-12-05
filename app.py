@@ -1,4 +1,4 @@
-﻿import html
+import html
 import inspect
 import os
 import re
@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 from supabase import create_client
 
 from nb_display import normalize_neighborhood_column
+from theme_ui import render_theme_toggle, theme_css
 from tlv_linker import address_key as tlv_address_key
 from transit_ui import TRANSIT_COLUMNS, render_transit_panel
 from utils import (clean_street_address, dev_contact_index, dev_name_index, developer_contact_links, grid_whatsapp_value,
@@ -338,6 +339,7 @@ div[data-baseweb="select"] ::placeholder {
 """
 
 st.markdown(BASE_CSS, unsafe_allow_html=True)
+st.markdown(theme_css(accent="#2563EB", light_hover="#EEF2FF"), unsafe_allow_html=True)   # Light / Dark layer (after BASE_CSS so it wins)
 
 # ---------------------------------------------------------
 # 3. Supabase connection + cached data loading (logic unchanged)
@@ -593,6 +595,7 @@ except Exception as e:
 # 4. Sidebar - control center
 # ---------------------------------------------------------
 sb = st.sidebar
+render_theme_toggle(sb)   # ☀️ בהיר / 🌙 כהה, default light
 sb.markdown(
     '<div class="sb-hero"><div class="sb-hero-title">🎛️ מרכז בקרה</div>'
     '<div class="sb-hero-sub">סינון וחיפוש בהחלטות הוועדה</div></div>',

@@ -1,4 +1,4 @@
-﻿import html
+import html
 import inspect
 import io
 import json
@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 from supabase import create_client
 
 from nb_display import normalize_neighborhood_column
+from theme_ui import render_theme_toggle, theme_css
 from transit_scope import in_whitelist as transit_in_scope
 from transit_ui import TRANSIT_COLUMNS, render_transit_panel
 from utils import (dev_contact_index, dev_name_index, developer_contact_links, grid_whatsapp_value, resolve_dev_contact,
@@ -305,6 +306,7 @@ div[data-baseweb="popover"] li[data-baseweb="option"]:hover, div[data-baseweb="p
 </style>
 """
 st.markdown(BASE_CSS, unsafe_allow_html=True)
+st.markdown(theme_css(accent="#0F766E", light_hover="#CCFBF1"), unsafe_allow_html=True)   # Light / Dark layer (after BASE_CSS so it wins)
 
 # ---------------------------------------------------------
 # 3. Supabase connection + cached data loading
@@ -588,7 +590,7 @@ STAGE_LABELS = {"planning": "בתכנון", "pre_construction": "לפני תחי
                 "on_hold": "מוקפא", "rejected": "נדחה", "sales_completed": "המכירות הושלמו"}
 SIZE_LABELS = {"small": "פרויקט קטן (עד 14 יח״ד)", "boutique": "בוטיק (15 עד 30 יח״ד)", "mid": "בינוני (31 עד 60 יח״ד)", "large": "גדול (מעל 60 יח״ד)"}
 PROMO_LABELS = {"on_sale": "במבצע", "new_project": "פרויקט חדש", "last_units": "דירות אחרונות", "marketing_discount_banner": "באנר הטבה שיווקי"}
-PROFILE_LEVEL_LABELS = {"stat_area": "האזור הסטטיסטי של הפרויקט", "neighborhood": "השכונה", "locality": "היישוב"}
+PROFILE_LEVEL_LABELS = {"stat_area": "האזור הסטטיסטי של הפרויקט", "neighborhood": "השכונה", "ballot_interpolated": "קלפיות סמוכות (אינטרפולציה)", "locality": "היישוב"}
 STREAM_BASIS_LABELS = {"ballot_box_votes": "לפי יחס ג׳ (יהדות התורה) מול ש״ס בקלפיות", "name_marker": "לפי סימון בשם השכונה", "verified_source": "לפי מקור מאומת"}
 SECTOR_LABELS = {"secular": "חילוני", "traditional": "מסורתי", "religious_national": "דתי-לאומי", "haredi": "חרדי", "arab": "ערבי", "mixed": "מעורב"}
 MAYA_STATUS_LABELS = {"pipeline": "בתכנון (צנרת)", "pre_construction": "לפני תחילת בנייה", "under_construction": "בבנייה", "sales_completed": "המכירות הושלמו"}
@@ -873,6 +875,7 @@ if not df_raw.empty:
 # 4. Sidebar - filters
 # ---------------------------------------------------------
 sb = st.sidebar
+render_theme_toggle(sb)   # ☀️ בהיר / 🌙 כהה, default light
 sb.markdown(
     '<div class="sb-hero"><div class="sb-hero-title">🎛️ מרכז בקרה</div>'
     '<div class="sb-hero-sub">סינון וחיפוש בפרויקטי המגורים</div></div>',

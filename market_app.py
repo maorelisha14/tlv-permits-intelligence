@@ -266,6 +266,7 @@ header[data-testid="stHeader"] { background: transparent !important; }
 .stApp a.act-btn.tel, .stApp a.act-btn.tel:visited { background: #FFFFFF; border: 1px solid #0D9488; color: #0D9488 !important; }
 .stApp a.act-btn.mail, .stApp a.act-btn.mail:visited { background: #FFFFFF; border: 1px solid #2563EB; color: #2563EB !important; }
 .stApp a.act-btn.tel:hover, .stApp a.act-btn.mail:hover { background: #F1F5F9; }
+.stApp .c-block { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0; width: 100%; }
 .stApp a.mail-addr, .stApp a.mail-addr:visited { display: inline-block; margin: 0 6px; font-size: 0.8rem; color: #2563EB !important; user-select: all; }
 .stApp span.act-btn.off { background: #F1F5F9; border: 1px dashed #CBD5E1; color: #94A3B8 !important; font-weight: 600; }
 .stApp .detail-box { background: #FFFFFF; border: 1px solid var(--border); border-radius: 16px; padding: 18px 22px; direction: rtl; text-align: right; }
@@ -477,6 +478,8 @@ EXPECTED_COLUMNS = {
     "id": None, "project_name": "", "developer_name": "", "city": "", "address": "",
     "total_units": None, "is_target_unit_count": False, "price_min": None, "price_max": None, "source_urls": None,
     "price_per_sqm": None, "sold_units_count": None, "neighborhood": None, "developer_id": None,
+    # project-level sales / marketing contact (contact_scope.sql): separate from the corporate developer contact
+    "project_sales_phone": None, "project_sales_email": None, "project_marketing_firm": None, "project_contact_source": None, "contact_scope": None,
     # LRT + Metro proximity (enrich_transit.py): shown only in the project panel's transit tab, never as table columns
     **TRANSIT_COLUMNS,
 }
@@ -600,6 +603,29 @@ DELIVERY_HORIZON_LABELS = {
 COORD_PRECISION_LABELS = {"exact": "כתובת מדויקת", "interpolated": "הערכה לאורך הרחוב", "street": "רמת רחוב"}
 COORD_SOURCE_LABELS = {"google_geocode": "גיאוקוד גוגל", "listing_record": "קואורדינטות מודעה", "location_enrichment": "העשרת מיקום",
                        "neighborhood_enrichment": "העשרת שכונה"}
+
+
+def _s(v) -> str:
+    """None / NaN / 'None' -> ''."""
+    if v is None or (not isinstance(v, str) and pd.isna(v)):
+        return ""
+    s = str(v).strip()
+    return "" if s.lower() in ("none", "nan", "null", "<na>") else s
+
+
+def project_contact(phone, email, firm, source, pname, city, addr) -> dict:
+    """Project-level sales / marketing contact -> the same link shapes developer_contact_links gives for corporate contacts.
+    Sales lines such as '*3456' are not parseable as Israeli numbers, so they fall back to a raw tel: link."""
+    phone, email, firm, source = _s(phone), _s(email), _s(firm), _s(source)
+    links = developer_contact_links({"phone_mobile": phone, "phone_landline": phone, "email": email}, pname, city, addr)
+    wa_url, kind, label = links["whatsapp"], links["wa_kind"], links["landline"] or phone
+    if not kind and phone:
+        dial = re.sub(r"[^\d*+]", "", phone)
+        if len(dial) >= 3:
+            wa_url, kind, label = "tel:" + dial, "tel", phone
+    return {"phone": phone, "email": email, "firm": firm, "source": source, "wa_url": wa_url, "wa_kind": kind, "phone_label": label,
+            "mail_url": links["email"], "gmail_url": links["gmail"], "email_addr": links["email_addr"],
+            "has": bool(phone or email or firm)}
 
 
 def raw_dict(raw) -> dict:
@@ -818,6 +844,23 @@ def load_market_data(refresh_bucket: int = 0) -> pd.DataFrame:
     df["dev_landline"] = [c["landline"] for c in contacts]
     df["dev_email"] = [c["email_addr"] for c in contacts]
     df["gmail_url"] = [c["gmail"] for c in contacts]      # https Gmail compose link (reliable in browser)
+    # project-level sales / marketing contact + which sources exist -> "מקור קשר", has_contact, table fallback
+    pcs = [project_contact(a, b, c, d, pn, ci, ad) for a, b, c, d, pn, ci, ad in zip(
+        df["project_sales_phone"], df["project_sales_email"], df["project_marketing_firm"], df["project_contact_source"],
+        df["project_name"], df["city"], df["address"])]
+    df["p_contact"] = pcs
+    df["has_corp"] = [bool(k or e) for k, e in zip(df["wa_kind"], df["dev_email"])]
+    df["has_proj"] = [p["has"] for p in pcs]
+    df["has_contact"] = df["has_corp"] | df["has_proj"]
+    df["contact_source"] = [("🏢 מטה + 🏗️ שיווק" if c and p else "🏢 מטה יזם" if c else "🏗️ משרד מכירות / שיווק" if p else "—")
+                            for c, p in zip(df["has_corp"], df["has_proj"])]
+    # table cells: corporate HQ contact where it exists, otherwise the project's own sales / marketing contact
+    pick = lambda corp, proj, use_corp: corp if use_corp else proj
+    df["t_wa_url"] = [pick(w, p["wa_url"], c) for w, p, c in zip(df["wa_url"], pcs, df["has_corp"])]
+    df["t_wa_kind"] = [pick(k, p["wa_kind"], c) for k, p, c in zip(df["wa_kind"], pcs, df["has_corp"])]
+    df["t_gmail_url"] = [pick(g, p["gmail_url"], c) for g, p, c in zip(df["gmail_url"], pcs, df["has_corp"])]
+    df["t_email"] = [pick(e, p["email_addr"], c) for e, p, c in zip(df["dev_email"], pcs, df["has_corp"])]
+    df["t_firm"] = [p["firm"] for p in pcs]
     return df.drop(columns=["source_urls"])
 
 
@@ -966,6 +1009,8 @@ sb.markdown('<div class="sb-divider"></div>', unsafe_allow_html=True)
 sb.markdown('<div class="sb-section">🔗 מקור</div>', unsafe_allow_html=True)
 source_filter = sb.radio("מקור", [SOURCE_ALL, SOURCE_MERGED, SOURCE_MADLAN, SOURCE_YAD2], index=0, label_visibility="collapsed")
 sb.markdown('<div class="sb-divider"></div>', unsafe_allow_html=True)
+has_contact_only = sb.checkbox("📞 הצג רק פרויקטים עם איש קשר", value=False, key="flt_has_contact",
+                               help="איש קשר = איש קשר מאומת של היזם (מטה) או טלפון / אימייל / חברת שיווק ברמת הפרויקט.")
 fav_only = sb.checkbox("❤️ הצג רק פרויקטים שאהבתי", value=False, key="flt_fav_only")
 
 # ---------------------------------------------------------
@@ -1015,6 +1060,8 @@ df = df.copy()
 df["is_favorite"] = df["id"].map(lambda i: str(i) in FAVS).astype(bool) if len(df) else pd.Series(dtype=bool)
 if fav_only:
     df = df[df["is_favorite"]]
+if has_contact_only and not df.empty:
+    df = df[df["has_contact"]]
 
 
 # ---------------------------------------------------------
@@ -1102,16 +1149,14 @@ def links_html(row) -> str:
     return "".join(parts)
 
 
-def contact_html(row) -> str:
-    """WhatsApp / email action buttons. Placeholder developers, unlinked rows and empty contacts render muted '—'."""
-    wa_url, kind = row["wa_url"], row["wa_kind"]
+def _action_buttons(wa_url, kind, phone_label, mail_url, gmail_url, addr) -> str:
+    """WhatsApp / phone + email buttons (muted '—' placeholders when a channel is missing)."""
     if kind == "wa" and wa_url.startswith("https://wa.me/"):
         wa = f'<a class="act-btn wa" href="{html.escape(wa_url, quote=True)}" target="_blank" rel="noopener noreferrer">💬 וואטסאפ</a>'
     elif kind == "tel" and wa_url.startswith("tel:"):
-        wa = f'<a class="act-btn tel" href="{html.escape(wa_url, quote=True)}">📞 {html.escape(row["dev_landline"])}</a>'
+        wa = f'<a class="act-btn tel" href="{html.escape(wa_url, quote=True)}">📞 {html.escape(phone_label)}</a>'
     else:
         wa = '<span class="act-btn off" title="אין מספר נייד">💬 —</span>'
-    mail_url, gmail_url, addr = row["mail_url"], row["gmail_url"], row["dev_email"]
     if mail_url.startswith("mailto:") and gmail_url.startswith("https://mail.google.com/"):
         # Gmail web compose opens in a new tab; the address stays visible/copyable with a plain mailto: fallback (no target)
         mail = (f'<a class="act-btn mail" href="{html.escape(gmail_url, quote=True)}" target="_blank" rel="noopener noreferrer">✉️ Gmail</a>'
@@ -1119,6 +1164,25 @@ def contact_html(row) -> str:
     else:
         mail = '<span class="act-btn off" title="אין אימייל">✉️ —</span>'
     return wa + mail
+
+
+def contact_html(row) -> str:
+    """Corporate HQ block (🏢 מטה החברה) and/or project sales / marketing block (🏗️ משרד מכירות / שיווק); both when both exist.
+    Placeholder developers, unlinked rows and empty contacts render muted '—'."""
+    p = row["p_contact"]
+    blocks = []
+    if row["has_corp"]:
+        blocks.append('<div class="c-block"><span class="badge merged">🏢 מטה החברה</span>'
+                      + _action_buttons(row["wa_url"], row["wa_kind"], row["dev_landline"], row["mail_url"], row["gmail_url"], row["dev_email"]) + "</div>")
+    if row["has_proj"]:
+        src = p["source"]
+        src_html = (f'<a class="src-link" href="{safe_href(src)}" target="_blank" rel="noopener noreferrer">🔗 מקור הפרטים</a>' if safe_href(src)
+                    else (f'<span class="p-loc">מקור: {html.escape(src)}</span>' if src else ""))
+        firm = f'<span class="p-units">🏢 {html.escape(p["firm"])}</span>' if p["firm"] else ""
+        blocks.append('<div class="c-block"><span class="badge warn">🏗️ משרד מכירות / שיווק</span>'
+                      + _action_buttons(p["wa_url"], p["wa_kind"], p["phone_label"], p["mail_url"], p["gmail_url"], p["email_addr"])
+                      + firm + src_html + "</div>")
+    return "".join(blocks) or _action_buttons("", "", "", "", "", "")
 
 
 def card_html(row) -> str:
@@ -1160,7 +1224,7 @@ def detail_html(row) -> str:
         + cell("מזהה", html.escape(str(row["id"])))
         + cell("מקור נתונים", html.escape(row["source_label"]))
         + cell("מקורות", links_html(row) or "אין קישור למקור")
-        + cell("יצירת קשר עם היזם", contact_html(row))
+        + cell("פרטי קשר", contact_html(row))
         + "</div></div>"
     )
 
@@ -1186,6 +1250,11 @@ def build_export(data: pd.DataFrame) -> pd.DataFrame:
         "מאוחד": data["is_merged"].map({True: "כן", False: "לא"}),
         "מקור נתונים": data["source_label"],
         "וואטסאפ": data["wa_url"].where(data["wa_kind"] == "wa", ""),   # wa.me link with pre-filled Hebrew message
+        "מקור קשר": data["contact_source"],
+        "טלפון משרד מכירות": data["p_contact"].map(lambda p: p["phone"]),
+        "אימייל משרד מכירות": data["p_contact"].map(lambda p: p["email"]),
+        "חברת שיווק": data["t_firm"],
+        "מקור פרטי משרד מכירות": data["p_contact"].map(lambda p: p["source"]),
         "טלפון נייד": data["dev_mobile"],
         "טלפון קווי": data["dev_landline"],
         "אימייל": data["dev_email"],
@@ -1744,6 +1813,7 @@ def render_dashboard(data: pd.DataFrame) -> None:
         '<div class="chips">'
         '<span class="chip">🗂️ ' + f"{total_all:,}" + " פרויקטים במאגר</span>"
         '<span class="chip">🔎 ' + f"{len(data):,}" + " לאחר סינון</span>"
+        '<span class="chip">📞 ' + f"{int(data['has_contact'].sum()) if len(data) else 0:,}" + " עם איש קשר</span>"
         "</div></div>",
         unsafe_allow_html=True,
     )
@@ -1814,9 +1884,11 @@ def render_dashboard(data: pd.DataFrame) -> None:
                 "קצב מכירות / נמכרו": [fmt_sales(s, t) for s, t in zip(data["sold_units_count"], data["total_units"])],
                 "מדלן": data["madlan_url"],
                 "יד 2": data["yad2_url"],
-                "וואטסאפ": [grid_whatsapp_value(u, k) for u, k in zip(data["wa_url"], data["wa_kind"])],
-                "אימייל": data["gmail_url"].map(lambda u: u or None),      # https Gmail compose (mailto: fails w/o a mail client)
-                "כתובת אימייל": data["dev_email"].map(lambda u: u or None),  # plain text, copyable
+                "מקור קשר": data["contact_source"],
+                "וואטסאפ": [grid_whatsapp_value(u, k) for u, k in zip(data["t_wa_url"], data["t_wa_kind"])],   # corporate HQ, else project sales line
+                "אימייל": data["t_gmail_url"].map(lambda u: u or None),      # https Gmail compose (mailto: fails w/o a mail client)
+                "כתובת אימייל": data["t_email"].map(lambda u: u or None),  # plain text, copyable
+                "חברת שיווק": data["t_firm"].map(lambda u: u or None),
                 "מאוחד": data["is_merged"].map({True: "מאוחד", False: ""}),
                 "מקור נתונים": data["source_label"],
             })
@@ -1834,6 +1906,8 @@ def render_dashboard(data: pd.DataFrame) -> None:
                     "מדלן": st.column_config.LinkColumn("מדלן", display_text="מדלן 🔗", width=col_width(80, "small"), **ALIGN_RIGHT),
                     "יד 2": st.column_config.LinkColumn("יד 2", display_text="יד 2 🔗", width=col_width(80, "small"), **ALIGN_RIGHT),
                     # link labels: wa.me rows carry "#<label>" in the URL, tel: rows show their digits; empty cell = no contact
+                    "מקור קשר": st.column_config.TextColumn("מקור קשר", width=col_width(150, "medium"), **ALIGN_RIGHT),
+                    "חברת שיווק": st.column_config.TextColumn("חברת שיווק", width=col_width(130, "small"), **ALIGN_RIGHT),
                     "וואטסאפ": st.column_config.LinkColumn("וואטסאפ", display_text=r"(?:#|tel:)(.+)$", width=col_width(115, "small"), **ALIGN_RIGHT),
                     "אימייל": st.column_config.LinkColumn("אימייל", display_text="✉️ Gmail", width=col_width(90, "small"), **ALIGN_RIGHT),
                     "כתובת אימייל": st.column_config.TextColumn("כתובת אימייל", width=col_width(190, "medium"), **ALIGN_RIGHT),
